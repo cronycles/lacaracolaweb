@@ -13,7 +13,7 @@
 - [x] 2.2 Implement offer, attempt and hold transitions with server-side price/consent snapshots, own-hold exclusion and idempotent guest matching/conversion; verify state transitions, cancellation, duplicate conversion, unavailable prices and concurrent submissions.
 - [x] 2.3 Integrate pending and expired payment holds with public/admin calendars, iCal export and Google push; verify each calendar's blocking and release behavior without changing unrelated bookings.
 - [x] 2.4 Define an application-owned payment gateway contract and normalized event/status types, then implement the Stripe adapter and embedded checkout; verify both flows with a fake adapter and contract tests, secure links, correct amounts, retries and Stripe session recreation.
-- [ ] 2.5 Document availability locking, payment states, calendar exports and checkout endpoints in the backend/data-model docs; verify every state has a documented release or intervention path.
+- [x] 2.5 Document availability locking, payment states, calendar exports and checkout endpoints in the backend/data-model docs; verify every state has a documented release or intervention path.
 
 ## 3. Verified payments, reconciliation and accounting
 

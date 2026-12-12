@@ -296,7 +296,7 @@ Explicit date ranges when the apartment is unavailable (booked, maintenance, or 
 - `booking_id` is nullable: blocks with `booking_id IS NULL` are manual blocks, pending request blocks, or direct-payment holds
 - `booking_request_id` links a temporary `pending` block to the public request that created it; it is cleared when the request is confirmed and the block is linked to the resulting booking
 - Pending request blocks use check-in inclusive / check-out exclusive semantics, matching bookings. They are deleted when the request is declined or permanently deleted.
-- Direct-payment holds use reason `pending_payment`, link back from `payment_offers.availability_block_id`, and use check-in inclusive / checkout exclusive dates. They appear in the public date picker, admin calendar, iCalendar export, and Google push; only the payment lifecycle releases them, after safe cancellation or confirmed unpaid expiry. Manual-block routes cannot edit or delete them.
+- Direct-payment holds use reason `pending_payment`, link back from `payment_offers.availability_block_id`, and use check-in inclusive / checkout exclusive dates. They appear in the public date picker, admin calendar, iCalendar export, and Google push until the block is removed or converted; the deadline alone does not remove it. Only the payment lifecycle releases them after safe cancellation or confirmed unpaid expiry. Manual-block routes cannot edit or delete them.
 - When a booking is hard-deleted, its associated block is also deleted (CASCADE)
 - When a booking is marked canceled (`canceled_at != null`), the block is NOT deleted, but availability queries exclude the canceled booking's dates
 
@@ -356,6 +356,32 @@ One offer per approved-request or direct-booking flow. Stores the flow/state, ha
 #### `payment_attempts`
 
 Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
+
+#### Payment state and release paths
+
+The following describes the current service primitives, not a fully automated payment workflow. Webhook processing, scheduled reconciliation and expiry, owner cancellation/resend, and alerts are pending tasks 3.1–3.6. There is currently no wired admin action or scheduled job for these intervention paths. Keep unresolved dates blocked; investigate provider state and do not manually delete a hold or treat a browser return as proof of payment.
+
+| Offer state | Current meaning and release/intervention path |
+| --- | --- |
+| `open` | Payable subject to flow, availability, and deadline checks. A direct hold can be cancelled by `cancelOffer()` only without an open/processing/uncertain attempt, or released after expiry by `releaseExpiredDirectHold()` under its confirmation rules. An approved offer's indicative deadline alone changes nothing; its booking remains blocked until separately cancelled. |
+| `processing` | An attempt is processing or uncertain; retain the hold or booking while the outcome is investigated. A confirmed open session can restore an uncertain attempt to open; other resolution requires provider verification and the pending reconciliation workflow. |
+| `paid` | `finalizeVerifiedPayment()` recorded a verified success and linked the booking; direct hold becomes a booked block. Dates remain blocked by the booking, whose cancellation is separate from payment/refund handling. |
+| `cancelled` | `cancelOffer()` revokes the offer and removes its direct hold; cancelling an approved offer does not itself cancel its booking. A subsequent verified success is quarantined as `conflict` for intervention. |
+| `expired` | `releaseExpiredDirectHold()` revoked the direct offer and removed its hold; late verified success is quarantined as `conflict`. Approved indicative deadlines never cause this transition. |
+| `conflict` | A verified success cannot safely finalize, for example after a terminal attempt or an availability conflict. Investigate payment and availability; any surviving hold remains blocked. Conflict resolution, alerts, and refund handling are not yet wired. |
+
+| Attempt state | Current meaning and release/intervention path |
+| --- | --- |
+| `created` | Attempt reserved with a stable idempotency key; create or retry checkout with that key. It can be cancelled with its offer or marked expired by direct-hold release. |
+| `open` | Provider checkout exists; retrieve it on retry. It prevents offer cancellation; confirm provider state before expiry release. An expired approved session can transition to `expired` and be replaced by a new attempt. |
+| `processing` | Payment may be in flight or provider success awaits verification; keep dates blocked and investigate/reconcile. Cancellation is refused; direct expiry release requires the caller to confirm no payment. |
+| `uncertain` | Provider outcome is unknown; keep dates blocked and retry/reconcile the same attempt and idempotency key. Cancellation is refused; direct expiry release requires the caller to confirm no payment. |
+| `paid` | Verified success was recorded; normal finalization keeps dates booked, while late or conflicting success sets the offer to `conflict`. Investigate conflicts separately; a paid attempt prevents expiry release. |
+| `failed` | Definite failure permits a new attempt while the offer is eligible; otherwise a direct hold still needs safe cancellation or expiry release. A later verified success is quarantined as a conflict. |
+| `cancelled` | A created attempt was cancelled with its offer; direct hold is removed, but an approved booking remains blocked until separately cancelled. Late verified success is quarantined as a conflict. |
+| `expired` | Checkout is no longer usable or a direct hold was safely released. An approved offer can create a new attempt; direct hold removal requires the separate release transition. Late verified success is quarantined as a conflict. |
+
+`releaseExpiredDirectHold()` refuses paid or terminal offers and paid attempts. After the direct deadline, it can expire created attempts; if any attempt is open, processing, or uncertain, its caller must first establish that the provider confirms no payment before passing the confirmation flag. The method is not currently scheduled or connected to an authoritative provider check.
 
 #### `payment_event_inbox`
 
