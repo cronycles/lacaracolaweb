@@ -166,6 +166,28 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertDatabaseCount('payment_attempts', 0);
     }
 
+    public function test_checkout_creation_is_claimed_only_once(): void
+    {
+        $offer = $this->createOffer();
+        $service = app(PaymentOfferService::class);
+        $attempt = $service->startAttempt($offer->id);
+
+        $this->assertTrue($service->claimCheckoutCreation($attempt->id));
+        $this->assertFalse($service->claimCheckoutCreation($attempt->id));
+        $this->assertSame(PaymentAttempt::STATE_CREATED, $attempt->fresh()->state);
+    }
+
+    public function test_checkout_creation_cannot_be_claimed_after_the_direct_hold_expires(): void
+    {
+        $offer = $this->createOffer();
+        $service = app(PaymentOfferService::class);
+        $attempt = $service->startAttempt($offer->id);
+        $offer->update(['hold_expires_at' => now()->subSecond()]);
+
+        $this->assertFalse($service->claimCheckoutCreation($attempt->id));
+        $this->assertFalse($attempt->fresh()->provider_snapshot['checkout_creation_started']);
+    }
+
     public function test_open_or_processing_attempt_prevents_cancellation_and_hold_release(): void
     {
         $offer = $this->createOffer();
@@ -274,6 +296,22 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertSame(PaymentAttempt::STATE_CREATED, $attempt->fresh()->state);
         $this->assertSame(PaymentOffer::STATE_OPEN, $offer->fresh()->state);
         $this->assertDatabaseCount('bookings', 0);
+    }
+
+    public function test_payment_date_uses_the_application_timezone(): void
+    {
+        config(['app.timezone' => 'Europe/Rome']);
+        $offer = $this->createOffer();
+        $attempt = app(PaymentOfferService::class)->startAttempt($offer->id);
+
+        $booking = app(PaymentOfferService::class)->finalizeVerifiedPayment(
+            $attempt->id,
+            $offer->amount_cents,
+            'EUR',
+            new \DateTimeImmutable('2030-07-10T22:30:00+00:00'),
+        );
+
+        $this->assertSame('2030-07-11', $booking->income_paid_at->toDateString());
     }
 
     public function test_late_success_from_a_failed_attempt_is_quarantined_without_conversion(): void

@@ -169,6 +169,7 @@ repeats the stay contact, house address with map links, cancellation deadline, a
 - Booking management:
     - reversible logical cancellation via `canceled_at`,
     - canceled bookings remain in history but do not block availability,
+    - while a Stripe offer is active, conflicted, or its payment is unresolved, cancellation, deletion, and changes to dates or payment are temporarily blocked; an explicit owner-confirmed override is planned,
     - restore is allowed only without conflicts,
     - physical deletion also removes linked availability block.
     - the booking amount may include cleaning, linen and/or parking; new bookings default to no inclusions except website-request conversions, which include cleaning and linen by default. An included parking receipt follows the booking receipt's status and date.

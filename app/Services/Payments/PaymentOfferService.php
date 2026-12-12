@@ -8,6 +8,7 @@ use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentEventInbox;
 use App\Models\PaymentOffer;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
@@ -265,6 +266,7 @@ class PaymentOfferService
                 'amount_cents' => $offer->amount_cents,
                 'currency' => $offer->currency,
                 'checkout_expires_at' => $offer->hold_expires_at,
+                'provider_snapshot' => ['checkout_creation_started' => false],
             ]);
         });
     }
@@ -294,7 +296,11 @@ class PaymentOfferService
         ): PaymentAttempt {
             [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
 
-            if ($attempt->state === PaymentAttempt::STATE_OPEN
+            if (in_array($attempt->state, [
+                PaymentAttempt::STATE_OPEN,
+                PaymentAttempt::STATE_PROCESSING,
+                PaymentAttempt::STATE_PAID,
+            ], true)
                 && $attempt->provider_checkout_session_id === $checkoutSessionId) {
                 return $attempt;
             }
@@ -344,6 +350,55 @@ class PaymentOfferService
                 'state' => PaymentAttempt::STATE_UNCERTAIN,
                 'processing_at' => now(),
                 'failure_code' => $failureCode,
+            ]);
+            $offer->update(['state' => PaymentOffer::STATE_PROCESSING]);
+
+            return $attempt->fresh();
+        });
+    }
+
+    public function claimCheckoutCreation(int $attemptId): bool
+    {
+        return $this->availabilityLockService->synchronize(function () use ($attemptId): bool {
+            [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
+            $snapshot = $attempt->provider_snapshot ?? [];
+            if (
+                $attempt->state !== PaymentAttempt::STATE_CREATED
+                || ($snapshot['checkout_creation_started'] ?? false)
+                || $offer->state !== PaymentOffer::STATE_OPEN
+                || $offer->revoked_at !== null
+                || ($offer->flow === PaymentOffer::FLOW_DIRECT
+                    && ($offer->hold_expires_at === null || $offer->hold_expires_at->isPast()))
+            ) {
+                return false;
+            }
+
+            $snapshot['checkout_creation_started'] = true;
+            $attempt->update(['provider_snapshot' => $snapshot]);
+
+            return true;
+        });
+    }
+
+    public function recordUncertainSession(int $attemptId, string $sessionId): PaymentAttempt
+    {
+        if ($sessionId === '' || mb_strlen($sessionId) > 255) {
+            throw new LogicException('A valid provider checkout session ID is required.');
+        }
+
+        return $this->availabilityLockService->synchronize(function () use ($attemptId, $sessionId): PaymentAttempt {
+            [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
+            if ($attempt->provider_checkout_session_id !== null && $attempt->provider_checkout_session_id !== $sessionId) {
+                throw new LogicException('The payment attempt already has a different provider session.');
+            }
+            if (! in_array($attempt->state, [PaymentAttempt::STATE_CREATED, PaymentAttempt::STATE_UNCERTAIN], true)) {
+                throw new LogicException('This payment attempt cannot record an uncertain session.');
+            }
+
+            $attempt->update([
+                'provider_checkout_session_id' => $sessionId,
+                'state' => PaymentAttempt::STATE_UNCERTAIN,
+                'processing_at' => now(),
             ]);
             $offer->update(['state' => PaymentOffer::STATE_PROCESSING]);
 
@@ -452,11 +507,16 @@ class PaymentOfferService
 
             $attempts = $offer->attempts()->lockForUpdate()->get();
 
-            if ($attempts->contains(fn (PaymentAttempt $attempt): bool => in_array(
+            if ($this->hasUnresolvedSuccess($attempts->modelKeys()) || $attempts->contains(fn (PaymentAttempt $attempt): bool => in_array(
                 $attempt->state,
-                [PaymentAttempt::STATE_OPEN, PaymentAttempt::STATE_PROCESSING, PaymentAttempt::STATE_UNCERTAIN],
+                [
+                    PaymentAttempt::STATE_OPEN,
+                    PaymentAttempt::STATE_PROCESSING,
+                    PaymentAttempt::STATE_UNCERTAIN,
+                ],
                 true,
-            ))) {
+            ) || ($attempt->state === PaymentAttempt::STATE_CREATED
+                && ($attempt->provider_snapshot['checkout_creation_started'] ?? null) !== false))) {
                 throw new LogicException('An open or uncertain payment attempt must be reconciled before cancellation.');
             }
 
@@ -502,11 +562,16 @@ class PaymentOfferService
                 return false;
             }
 
-            $unresolvedAttempts = $attempts->whereIn('state', [
+            if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
+                return false;
+            }
+
+            $unresolvedAttempts = $attempts->filter(fn (PaymentAttempt $attempt): bool => in_array($attempt->state, [
                 PaymentAttempt::STATE_OPEN,
                 PaymentAttempt::STATE_PROCESSING,
                 PaymentAttempt::STATE_UNCERTAIN,
-            ]);
+            ], true) || ($attempt->state === PaymentAttempt::STATE_CREATED
+                && ($attempt->provider_snapshot['checkout_creation_started'] ?? null) !== false));
 
             if ($unresolvedAttempts->isNotEmpty() && ! $providerConfirmsNoPayment) {
                 return false;
@@ -559,7 +624,7 @@ class PaymentOfferService
                 return $offer->booking_id === null ? null : Booking::withTrashed()->find($offer->booking_id);
             }
 
-            $paidAt = Carbon::instance($paidAt);
+            $paidAt = Carbon::instance($paidAt)->setTimezone(config('app.timezone'));
             $previousAttemptState = $attempt->state;
             $attempt->update([
                 'state' => PaymentAttempt::STATE_PAID,
@@ -580,8 +645,10 @@ class PaymentOfferService
             }
 
             if (
-                $offer->state !== PaymentOffer::STATE_OPEN
+                $offer->revoked_at !== null
+                || ($offer->state !== PaymentOffer::STATE_OPEN
                 && $offer->state !== PaymentOffer::STATE_PROCESSING
+                )
             ) {
                 $offer->update([
                     'state' => PaymentOffer::STATE_CONFLICT,
@@ -712,6 +779,16 @@ class PaymentOfferService
             ->firstOrFail();
 
         return [$offer, $attempt];
+    }
+
+    /** @param list<int> $attemptIds */
+    private function hasUnresolvedSuccess(array $attemptIds): bool
+    {
+        return PaymentEventInbox::query()
+            ->whereIn('payment_attempt_id', $attemptIds)
+            ->whereIn('state', ['received', 'review'])
+            ->where('normalized_payload->status', PaymentStatus::SUCCEEDED->value)
+            ->exists();
     }
 
     private function assertOfferAvailability(PaymentOffer $offer): bool

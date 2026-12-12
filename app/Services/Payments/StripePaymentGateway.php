@@ -170,6 +170,206 @@ class StripePaymentGateway implements PaymentGatewayInterface
         return $this->normalizeCheckout($expired)->status;
     }
 
+    public function inspectAttempt(
+        PaymentAttempt $attempt,
+        ?string $sessionId = null,
+        ?string $paymentId = null,
+        bool $expireOpen = false,
+    ): GatewayPaymentSnapshot {
+        if (
+            $attempt->provider !== 'stripe'
+            || $attempt->provider_account_id !== null
+            || ! in_array(config('services.stripe.mode'), ['test', 'live'], true)
+        ) {
+            throw new PaymentGatewayException('The Stripe account does not match this attempt.', false, 'account_mismatch');
+        }
+
+        $sessionId ??= $attempt->provider_checkout_session_id;
+        $paymentId ??= $attempt->provider_payment_id;
+
+        try {
+            if ($sessionId === null && $paymentId !== null) {
+                $sessions = $this->stripe()->checkout->sessions->all([
+                    'payment_intent' => $paymentId,
+                    'limit' => 2,
+                ]);
+                if (count($sessions->data) !== 1 || $sessions->has_more || ! is_string($sessions->data[0]->id ?? null)) {
+                    throw new PaymentGatewayException('The Stripe checkout session could not be identified.', true, 'missing_session');
+                }
+                $sessionId = $sessions->data[0]->id;
+            }
+
+            if ($sessionId === null && ($attempt->provider_snapshot['checkout_creation_started'] ?? false)) {
+                $sessionId = $this->findCheckoutSession($attempt);
+            }
+
+            if ($sessionId === null || $sessionId === '') {
+                throw new PaymentGatewayException('The Stripe checkout session is unavailable.', true, 'missing_session');
+            }
+
+            $session = $this->stripe()->checkout->sessions->retrieve($sessionId, [
+                'expand' => ['payment_intent.latest_charge'],
+            ]);
+            $snapshot = $this->paymentSnapshot($attempt, $session, $sessionId, $paymentId);
+
+            if ($expireOpen && $snapshot->status === PaymentStatus::OPEN) {
+                $this->stripe()->checkout->sessions->expire($sessionId);
+                $session = $this->stripe()->checkout->sessions->retrieve($sessionId, [
+                    'expand' => ['payment_intent.latest_charge'],
+                ]);
+                $snapshot = $this->paymentSnapshot($attempt, $session, $sessionId, $paymentId);
+            }
+
+            return $snapshot;
+        } catch (ApiConnectionException $exception) {
+            throw new PaymentGatewayException('Stripe payment reconciliation is unavailable.', true, 'connection_error', $exception);
+        } catch (ApiErrorException $exception) {
+            throw new PaymentGatewayException('Stripe payment reconciliation failed.', true, 'api_error', $exception);
+        }
+    }
+
+    private function findCheckoutSession(PaymentAttempt $attempt): string
+    {
+        if ($attempt->created_at === null) {
+            throw new PaymentGatewayException('The checkout creation time is unavailable.', true, 'missing_creation_time');
+        }
+
+        $params = ['created' => ['gte' => $attempt->created_at->getTimestamp() - 60], 'limit' => 100];
+        $matches = [];
+
+        for ($page = 0; $page < 20; $page++) {
+            $sessions = $this->stripe()->checkout->sessions->all($params);
+            foreach ($sessions->data as $session) {
+                $metadata = $session->metadata ?? null;
+                if ($metadata instanceof StripeObject
+                    && $this->nullablePositiveInt($metadata->payment_offer_id ?? null) === $attempt->payment_offer_id
+                    && $this->nullablePositiveInt($metadata->payment_attempt_id ?? null) === $attempt->id
+                    && is_string($session->id ?? null)
+                    && $session->id !== '') {
+                    $matches[] = $session->id;
+                }
+            }
+
+            if (count($matches) > 1) {
+                throw new PaymentGatewayException('Multiple Stripe sessions match the payment attempt.', true, 'multiple_sessions');
+            }
+            if (! $sessions->has_more) {
+                return $matches[0]
+                    ?? throw new PaymentGatewayException('The Stripe checkout session has not been found.', true, 'missing_session');
+            }
+            $data = $sessions->data;
+            $last = end($data);
+            if (! $last instanceof StripeObject || ! is_string($last->id ?? null) || $last->id === '') {
+                throw new PaymentGatewayException('The Stripe session search is incomplete.', true, 'search_incomplete');
+            }
+            $params['starting_after'] = $last->id;
+        }
+
+        throw new PaymentGatewayException('The Stripe session search is incomplete.', true, 'search_incomplete');
+    }
+
+    private function paymentSnapshot(
+        PaymentAttempt $attempt,
+        StripeCheckoutSession $session,
+        string $expectedSessionId,
+        ?string $expectedPaymentId,
+    ): GatewayPaymentSnapshot {
+        $metadata = $session->metadata ?? null;
+        $intent = $session->payment_intent ?? null;
+        $paymentId = $intent instanceof StripeObject && is_string($intent->id ?? null) ? $intent->id : null;
+        $amount = $session->amount_total ?? null;
+        $currency = $session->currency ?? null;
+        $mode = $session->livemode ?? null;
+
+        if (
+            ! is_string($session->id ?? null)
+            || $session->id === ''
+            || $session->id !== $expectedSessionId
+            || ($expectedPaymentId !== null && $expectedPaymentId !== $paymentId)
+            || ($attempt->provider_checkout_session_id !== null && $attempt->provider_checkout_session_id !== $session->id)
+            || ($attempt->provider_payment_id !== null && $attempt->provider_payment_id !== $paymentId)
+            || ! $metadata instanceof StripeObject
+            || $this->nullablePositiveInt($metadata->payment_offer_id ?? null) !== $attempt->payment_offer_id
+            || $this->nullablePositiveInt($metadata->payment_attempt_id ?? null) !== $attempt->id
+            || ($session->mode ?? null) !== 'payment'
+            || ! is_bool($mode)
+            || $mode !== $attempt->livemode
+            || $mode !== $this->isLiveMode()
+            || ! is_int($amount)
+            || $amount <= 0
+            || $amount !== $attempt->amount_cents
+            || ! is_string($currency)
+            || strtoupper($currency) !== 'EUR'
+            || strtoupper($currency) !== strtoupper($attempt->currency)
+        ) {
+            throw new PaymentGatewayException('Stripe checkout details do not match the payment attempt.', false, 'identity_mismatch');
+        }
+
+        if ($intent !== null && (! $intent instanceof StripeObject || $paymentId === null)) {
+            throw new PaymentGatewayException('Stripe payment details are incomplete.', true, 'payment_not_expanded');
+        }
+
+        if ($intent instanceof StripeObject && (
+            ($intent->livemode ?? null) !== $mode
+            || ($intent->amount ?? null) !== $amount
+            || ! is_string($intent->currency ?? null)
+            || strtoupper($intent->currency) !== strtoupper($currency)
+            || ! ($intent->metadata ?? null) instanceof StripeObject
+            || $this->nullablePositiveInt($intent->metadata->payment_offer_id ?? null) !== $attempt->payment_offer_id
+            || $this->nullablePositiveInt($intent->metadata->payment_attempt_id ?? null) !== $attempt->id
+        )) {
+            throw new PaymentGatewayException('Stripe payment details do not match the payment attempt.', false, 'identity_mismatch');
+        }
+
+        $status = PaymentStatus::UNKNOWN;
+        $paidAt = null;
+        if (($session->status ?? null) === 'open' && ($session->payment_status ?? null) === 'unpaid') {
+            $status = $intent instanceof StripeObject && in_array($intent->status ?? null, [
+                'processing', 'requires_action', 'requires_capture', 'succeeded',
+            ], true) ? PaymentStatus::PROCESSING : PaymentStatus::OPEN;
+        } elseif (($session->status ?? null) === 'complete' && ($session->payment_status ?? null) === 'paid') {
+            $charge = $intent instanceof StripeObject ? ($intent->latest_charge ?? null) : null;
+            if (
+                $intent instanceof StripeObject
+                && ($intent->status ?? null) === 'succeeded'
+                && ($intent->amount_received ?? null) === $amount
+                && $charge instanceof StripeObject
+                && ($charge->paid ?? null) === true
+                && ($charge->captured ?? null) === true
+                && is_int($charge->created ?? null)
+                && $charge->created > 0
+            ) {
+                $status = PaymentStatus::SUCCEEDED;
+                $paidAt = new DateTimeImmutable('@'.$charge->created);
+            }
+        } elseif (
+            ($session->status ?? null) === 'expired'
+            && ($session->payment_status ?? null) === 'unpaid'
+            && ($intent === null || ($intent->status ?? null) === 'canceled')
+        ) {
+            $status = PaymentStatus::EXPIRED;
+        } elseif (($session->status ?? null) === 'complete' && ($session->payment_status ?? null) === 'unpaid') {
+            $status = ($intent instanceof StripeObject && ($intent->status ?? null) === 'canceled')
+                ? PaymentStatus::FAILED
+                : PaymentStatus::PROCESSING;
+        }
+
+        return new GatewayPaymentSnapshot(
+            'stripe',
+            null,
+            $mode,
+            $attempt->payment_offer_id,
+            $attempt->id,
+            $session->id,
+            $paymentId,
+            $amount,
+            strtoupper($currency),
+            $status,
+            is_int($session->expires_at ?? null) ? new DateTimeImmutable('@'.$session->expires_at) : null,
+            $paidAt,
+        );
+    }
+
     public function verifyNotification(string $payload, string $signature): NormalizedPaymentEvent
     {
         $secret = config('services.stripe.webhook_secret');

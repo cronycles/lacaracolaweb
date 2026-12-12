@@ -105,7 +105,7 @@ class PaymentWebhookService
         return true;
     }
 
-    private function validationError(NormalizedPaymentEvent $event, ?PaymentAttempt $attempt): ?string
+    public function validationError(NormalizedPaymentEvent $event, ?PaymentAttempt $attempt): ?string
     {
         $objectType = $event->payload['object_type'] ?? null;
         $supported = match ($event->type) {

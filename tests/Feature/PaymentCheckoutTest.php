@@ -12,6 +12,7 @@ use App\Models\Person;
 use App\Models\PricingRule;
 use App\Models\Setting;
 use App\Services\Payments\GatewayCheckoutSession;
+use App\Services\Payments\GatewayPaymentSnapshot;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentOfferService;
 use App\Services\Payments\PaymentStatus;
@@ -148,7 +149,7 @@ class PaymentCheckoutTest extends TestCase
         $this->assertDatabaseCount('payment_attempts', 1);
     }
 
-    public function test_expired_approved_checkout_is_recreated_with_a_new_attempt_after_its_indicator(): void
+    public function test_expired_approved_checkout_waits_for_reconciliation_before_recreation(): void
     {
         $created = $this->createApprovedOffer(now()->subHours(50));
         $url = route('it.payment.session', ['token' => $created['token']]);
@@ -162,15 +163,22 @@ class PaymentCheckoutTest extends TestCase
             now()->subSecond()->toDateTimeImmutable(),
         );
 
-        $this->postJson($url, [])->assertOk();
+        $this->postJson($url, [])->assertStatus(503);
 
-        $attempts = PaymentAttempt::query()->where('payment_offer_id', $created['offer']->id)->orderBy('id')->get();
-        $this->assertCount(2, $attempts);
-        $this->assertSame(PaymentAttempt::STATE_EXPIRED, $attempts[0]->state);
-        $this->assertSame(PaymentAttempt::STATE_OPEN, $attempts[1]->state);
-        $this->assertNotSame($attempts[0]->provider_idempotency_key, $attempts[1]->provider_idempotency_key);
-        $this->assertSame(PaymentOffer::STATE_OPEN, $created['offer']->fresh()->state);
+        $this->assertDatabaseCount('payment_attempts', 1);
+        $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $firstAttempt->fresh()->state);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $created['offer']->fresh()->state);
         $this->assertFalse($created['offer']->booking->fresh()->income_paid);
+
+        $this->gateway->snapshots[$firstAttempt->id] = new GatewayPaymentSnapshot(
+            'fake', null, false, $created['offer']->id, $firstAttempt->id, 'cs_fake_'.$firstAttempt->id,
+            null, $firstAttempt->amount_cents, 'EUR', PaymentStatus::EXPIRED,
+            now()->subSecond()->toDateTimeImmutable(), null,
+        );
+        $this->artisan('payments:reconcile')->assertSuccessful();
+        $this->postJson($url, [])->assertOk();
+        $this->assertDatabaseCount('payment_attempts', 2);
+        $this->assertSame(PaymentAttempt::STATE_EXPIRED, $firstAttempt->fresh()->state);
     }
 
     public function test_definite_checkout_failure_can_retry_with_a_new_attempt(): void
@@ -195,7 +203,7 @@ class PaymentCheckoutTest extends TestCase
         $this->assertNotSame($attempts[0]->provider_idempotency_key, $attempts[1]->provider_idempotency_key);
     }
 
-    public function test_uncertain_checkout_creation_retries_the_same_attempt_and_idempotency_key(): void
+    public function test_uncertain_checkout_creation_does_not_create_another_session(): void
     {
         $this->addPricingRule();
         $created = app(PaymentOfferService::class)->createDirectOffer($this->directInput(), null, null);
@@ -210,11 +218,11 @@ class PaymentCheckoutTest extends TestCase
         $attempt = PaymentAttempt::query()->where('payment_offer_id', $created['offer']->id)->firstOrFail();
         $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $attempt->state);
 
-        $this->postJson($url, [])->assertOk();
+        $this->postJson($url, [])->assertStatus(503);
 
         $this->assertDatabaseCount('payment_attempts', 1);
-        $this->assertSame($this->gateway->created[0]['idempotency_key'], $this->gateway->created[1]['idempotency_key']);
-        $this->assertSame(PaymentAttempt::STATE_OPEN, $attempt->fresh()->state);
+        $this->assertCount(1, $this->gateway->created);
+        $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $attempt->fresh()->state);
     }
 
     public function test_retrieved_open_session_recovers_an_uncertain_attempt(): void
@@ -236,6 +244,21 @@ class PaymentCheckoutTest extends TestCase
 
         $this->assertSame(PaymentAttempt::STATE_OPEN, $attempt->fresh()->state);
         $this->assertSame(PaymentOffer::STATE_OPEN, $created['offer']->fresh()->state);
+    }
+
+    public function test_retrieval_error_never_treats_an_existing_session_as_a_definite_failure(): void
+    {
+        $created = $this->createApprovedOffer();
+        $url = route('it.payment.session', ['token' => $created['token']]);
+        $this->postJson($url, [])->assertOk();
+        $attempt = PaymentAttempt::query()->where('payment_offer_id', $created['offer']->id)->firstOrFail();
+        $this->gateway->nextRetrieveException = new PaymentGatewayException('Rejected.', false, 'api_error');
+
+        $this->postJson($url, [])->assertStatus(503);
+
+        $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $attempt->fresh()->state);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $created['offer']->fresh()->state);
+        $this->assertDatabaseCount('payment_attempts', 1);
     }
 
     public function test_retrieved_open_session_does_not_restart_a_processing_attempt(): void

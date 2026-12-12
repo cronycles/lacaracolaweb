@@ -6,6 +6,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class PaymentAttempt extends Model
 {
@@ -64,5 +65,10 @@ class PaymentAttempt extends Model
     public function offer(): BelongsTo
     {
         return $this->belongsTo(PaymentOffer::class, 'payment_offer_id');
+    }
+
+    public function events(): HasMany
+    {
+        return $this->hasMany(PaymentEventInbox::class);
     }
 }

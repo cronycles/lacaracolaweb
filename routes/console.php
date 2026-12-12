@@ -5,6 +5,7 @@ use App\Console\Commands\SendCheckinReminders;
 use App\Console\Commands\SendTelegramBookingReminders;
 use App\Console\Commands\SyncEasterPricingRule;
 use App\Console\Commands\SyncExternalCalendars;
+use App\Services\Payments\PaymentReconciliationService;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
@@ -28,3 +29,9 @@ Schedule::command(SyncEasterPricingRule::class)->yearlyOn(11, 1, '03:00');
 Schedule::command(SyncExternalCalendars::class)->everyFifteenMinutes();
 
 Schedule::command(PushGoogleCalendar::class)->everyFifteenMinutes();
+
+Artisan::command('payments:reconcile', function (PaymentReconciliationService $reconciliation): void {
+    $reconciliation->reconcile();
+})->purpose('Reconcile verified payment notifications and outstanding attempts');
+
+Schedule::command('payments:reconcile')->everyMinute()->withoutOverlapping(10);

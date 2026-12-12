@@ -13,12 +13,15 @@ use App\Mail\CheckinReminderMail;
 use App\Mail\ReviewRequestMail;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
+use App\Models\PaymentAttempt;
+use App\Models\PaymentOffer;
 use App\Models\Person;
 use App\Models\User;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\TelegramBookingMessageBuilder;
 use App\Services\TelegramService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -186,8 +189,22 @@ class BookingController extends Controller
         $data = $this->validated($request);
         $person = Person::findOrFail($data['person_id']);
 
-        $updated = $availabilityLockService->synchronize(function () use ($data, $person, $prenotazioni, $availabilityService): bool {
+        $updated = $availabilityLockService->synchronize(function () use ($data, $person, $prenotazioni, $availabilityService): bool|string {
             $prenotazioni->refresh();
+
+            if ($this->hasPaymentRisk($prenotazioni) && (
+                $prenotazioni->checkin->toDateString() !== $data['checkin']
+                || $prenotazioni->checkout->toDateString() !== $data['checkout']
+                || (array_key_exists('income_amount', $data)
+                    && $prenotazioni->income_amount !== ($data['income_amount'] === null
+                        ? null : number_format((float) $data['income_amount'], 2, '.', '')))
+                || (array_key_exists('income_paid', $data) && (bool) $data['income_paid'] !== (bool) $prenotazioni->income_paid)
+                || (array_key_exists('income_paid_at', $data)
+                    && $prenotazioni->income_paid_at?->toDateString() !== ($data['income_paid_at'] === null
+                        ? null : Carbon::parse($data['income_paid_at'])->toDateString()))
+            )) {
+                return 'payment';
+            }
 
             if (! $prenotazioni->isCanceled()
                 && ! $availabilityService->isAvailable($data['checkin'], $data['checkout'], ignoreBookingId: $prenotazioni->id)) {
@@ -207,6 +224,10 @@ class BookingController extends Controller
             return true;
         });
 
+        if ($updated === 'payment') {
+            return back()->withInput()->withErrors(['checkin' => 'Impossibile modificare date o pagamento: il pagamento Stripe richiede prima una verifica.']);
+        }
+
         if (! $updated) {
             return back()->withInput()->withErrors(['checkin' => __('app.booking_dates_unavailable')]);
         }
@@ -216,26 +237,67 @@ class BookingController extends Controller
 
     public function destroy(Booking $prenotazioni, AvailabilityLockService $availabilityLockService): RedirectResponse
     {
-        $availabilityLockService->synchronize(function () use ($prenotazioni): void {
+        $deleted = $availabilityLockService->synchronize(function () use ($prenotazioni): bool {
             $prenotazioni->refresh();
+            if ($this->hasPaymentRisk($prenotazioni)) {
+                return false;
+            }
             $prenotazioni->availabilityBlock?->delete();
             $prenotazioni->delete();
+
+            return true;
         });
+
+        if (! $deleted) {
+            return redirect()->back()->with('error', 'Impossibile eliminare: il pagamento Stripe richiede prima una verifica.');
+        }
 
         return redirect()->route('admin.bookings.index')->with('success', 'Prenotazione eliminata.');
     }
 
     public function cancel(Booking $prenotazioni, AvailabilityLockService $availabilityLockService): RedirectResponse
     {
-        $availabilityLockService->synchronize(function () use ($prenotazioni): void {
+        $cancelled = $availabilityLockService->synchronize(function () use ($prenotazioni): bool {
             $prenotazioni->refresh();
+
+            if ($this->hasPaymentRisk($prenotazioni)) {
+                return false;
+            }
 
             if (! $prenotazioni->isCanceled()) {
                 $prenotazioni->update(['canceled_at' => now()]);
             }
+
+            return true;
         });
 
+        if (! $cancelled) {
+            return redirect()->back()->with('error', 'Impossibile liberare le date: il pagamento Stripe richiede prima una verifica.');
+        }
+
         return redirect()->back()->with('success', 'Prenotazione segnata come cancellata. Giorni liberati.');
+    }
+
+    private function hasPaymentRisk(Booking $booking): bool
+    {
+        return PaymentOffer::query()->where('booking_id', $booking->id)
+            ->where(function ($query): void {
+                $query->where(function ($query): void {
+                    $query->whereNull('revoked_at')
+                        ->whereIn('state', [PaymentOffer::STATE_OPEN, PaymentOffer::STATE_PROCESSING]);
+                })->orWhere('state', PaymentOffer::STATE_CONFLICT)
+                    ->orWhereHas('attempts.events', function ($query): void {
+                        $query->whereIn('state', ['received', 'review'])
+                            ->where('normalized_payload->status', 'succeeded');
+                    })->orWhereHas('attempts', function ($query): void {
+                        $query->whereIn('state', [
+                            PaymentAttempt::STATE_CREATED,
+                            PaymentAttempt::STATE_OPEN,
+                            PaymentAttempt::STATE_PROCESSING,
+                            PaymentAttempt::STATE_UNCERTAIN,
+                        ]);
+                    });
+            })->exists();
     }
 
     /**
@@ -311,6 +373,10 @@ class BookingController extends Controller
     public function sendPaymentReceivedEmail(Booking $prenotazioni): RedirectResponse
     {
         $prenotazioni->load('person');
+
+        if ($this->hasPaymentRisk($prenotazioni)) {
+            return redirect()->back()->with('error', 'Impossibile confermare il pagamento: il pagamento Stripe richiede prima una verifica.');
+        }
 
         if (empty($prenotazioni->person->email)) {
             return redirect()->back()->with('error', "Impossibile inviare: l'ospite non ha un indirizzo email.");

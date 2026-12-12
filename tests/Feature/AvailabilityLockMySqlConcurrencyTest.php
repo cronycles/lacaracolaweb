@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Models\AvailabilityBlock;
+use App\Models\PaymentAttempt;
+use App\Models\PaymentOffer;
 use App\Models\PricingRule;
 use App\Models\Setting;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\Payments\PaymentOfferService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use LogicException;
 use Tests\TestCase;
@@ -150,6 +153,83 @@ class AvailabilityLockMySqlConcurrencyTest extends TestCase
         DB::table('payment_offers')->delete();
         Setting::where('key', 'stripe_enabled')->delete();
         PricingRule::query()->delete();
+    }
+
+    public function test_concurrent_checkout_creation_claims_have_only_one_winner(): void
+    {
+        $offer = PaymentOffer::create([
+            'flow' => PaymentOffer::FLOW_DIRECT,
+            'state' => PaymentOffer::STATE_OPEN,
+            'public_token_hash' => hash('sha256', Str::random(64)),
+            'idempotency_key' => (string) Str::uuid(),
+            'checkin' => '2032-06-10',
+            'checkout' => '2032-06-13',
+            'amount_cents' => 10000,
+            'currency' => 'EUR',
+            'policy_snapshot' => [],
+            'hold_expires_at' => now()->addMinutes(30),
+        ]);
+        $attempt = PaymentAttempt::create([
+            'payment_offer_id' => $offer->id,
+            'provider' => 'stripe',
+            'state' => PaymentAttempt::STATE_CREATED,
+            'provider_idempotency_key' => (string) Str::uuid(),
+            'livemode' => false,
+            'amount_cents' => 10000,
+            'currency' => 'EUR',
+        ]);
+        DB::purge();
+
+        $workers = [$this->startClaimWorker($attempt->id), $this->startClaimWorker($attempt->id)];
+        foreach ($workers as [, $socket]) {
+            fwrite($socket, "start\n");
+            fflush($socket);
+        }
+
+        $results = [];
+        foreach ($workers as [$pid, $socket]) {
+            pcntl_waitpid($pid, $status);
+            $results[] = trim((string) stream_get_contents($socket));
+            fclose($socket);
+            $this->assertSame(0, pcntl_wexitstatus($status), end($results));
+        }
+
+        $this->assertEqualsCanonicalizing(['claimed', 'waiting'], $results);
+    }
+
+    /** @return array{0: int, 1: resource} */
+    private function startClaimWorker(int $attemptId): array
+    {
+        $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, 0);
+        if ($sockets === false) {
+            $this->fail('Unable to create checkout worker communication sockets.');
+        }
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            fclose($sockets[0]);
+            fclose($sockets[1]);
+            $this->fail('Unable to fork a checkout worker.');
+        }
+        if ($pid === 0) {
+            fclose($sockets[0]);
+            DB::purge();
+            try {
+                if (trim((string) fgets($sockets[1])) !== 'start') {
+                    throw new LogicException('The checkout worker did not receive its start signal.');
+                }
+                $claimed = app(PaymentOfferService::class)->claimCheckoutCreation($attemptId);
+                fwrite($sockets[1], $claimed ? "claimed\n" : "waiting\n");
+                fclose($sockets[1]);
+                exit(0);
+            } catch (Throwable $exception) {
+                fwrite($sockets[1], 'error: '.$exception->getMessage()."\n");
+                fclose($sockets[1]);
+                exit(1);
+            }
+        }
+        fclose($sockets[1]);
+
+        return [$pid, $sockets[0]];
     }
 
     /**

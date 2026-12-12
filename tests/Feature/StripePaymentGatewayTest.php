@@ -156,6 +156,165 @@ class StripePaymentGatewayTest extends TestCase
         $gateway->verifyNotification($payload, "t={$timestamp},v1={$signature}");
     }
 
+    public function test_reconciliation_checks_expanded_stripe_payment_and_captured_charge(): void
+    {
+        $offer = $this->offer();
+        $attempt = $this->attempt($offer);
+        $attempt->provider_checkout_session_id = 'cs_test_embedded';
+        $attempt->provider_payment_id = 'pi_test_embedded';
+        $this->http->responses[] = $this->stripePaymentSession('complete', 'paid', 'succeeded');
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $snapshot = $gateway->inspectAttempt($attempt);
+
+        $this->assertSame(PaymentStatus::SUCCEEDED, $snapshot->status);
+        $this->assertSame(40250, $snapshot->amountCents);
+        $this->assertSame('pi_test_embedded', $snapshot->paymentId);
+        $this->assertSame(1700000000, $snapshot->paidAt?->getTimestamp());
+        $this->assertSame(['payment_intent.latest_charge'], $this->http->requests[0]['params']['expand']);
+    }
+
+    public function test_expired_session_with_processing_intent_does_not_confirm_safe_expiry(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->provider_checkout_session_id = 'cs_test_embedded';
+        $attempt->provider_payment_id = 'pi_test_embedded';
+        $this->http->responses[] = $this->stripePaymentSession('expired', 'unpaid', 'processing');
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $this->assertSame(PaymentStatus::UNKNOWN, $gateway->inspectAttempt($attempt)->status);
+    }
+
+    public function test_open_session_with_processing_intent_is_not_expired(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->provider_checkout_session_id = 'cs_test_embedded';
+        $attempt->provider_payment_id = 'pi_test_embedded';
+        $this->http->responses[] = $this->stripePaymentSession('open', 'unpaid', 'processing');
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $this->assertSame(PaymentStatus::PROCESSING, $gateway->inspectAttempt($attempt, expireOpen: true)->status);
+        $this->assertCount(1, $this->http->requests);
+    }
+
+    public function test_payment_intent_can_recover_an_unrecorded_checkout_session(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $this->http->responses[] = [
+            'object' => 'list',
+            'data' => [['id' => 'cs_test_embedded', 'object' => 'checkout.session']],
+            'has_more' => false,
+            'url' => '/v1/checkout/sessions',
+        ];
+        $this->http->responses[] = $this->stripePaymentSession('complete', 'paid', 'succeeded');
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $snapshot = $gateway->inspectAttempt($attempt, paymentId: 'pi_test_embedded');
+
+        $this->assertSame('cs_test_embedded', $snapshot->sessionId);
+        $this->assertSame(PaymentStatus::SUCCEEDED, $snapshot->status);
+        $this->assertSame('pi_test_embedded', $this->http->requests[0]['params']['payment_intent']);
+    }
+
+    public function test_claimed_creation_recovers_a_missing_session_by_attempt_metadata(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->created_at = now()->subMinutes(5);
+        $attempt->provider_snapshot = ['checkout_creation_started' => true];
+        $this->http->responses[] = [
+            'object' => 'list',
+            'data' => [[
+                'id' => 'cs_test_embedded',
+                'object' => 'checkout.session',
+                'metadata' => ['payment_offer_id' => '12', 'payment_attempt_id' => '34'],
+            ]],
+            'has_more' => false,
+            'url' => '/v1/checkout/sessions',
+        ];
+        $this->http->responses[] = $this->stripePaymentSession('complete', 'paid', 'succeeded');
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $snapshot = $gateway->inspectAttempt($attempt);
+
+        $this->assertSame('cs_test_embedded', $snapshot->sessionId);
+        $this->assertSame(PaymentStatus::SUCCEEDED, $snapshot->status);
+        $this->assertSame($attempt->created_at->getTimestamp() - 60, $this->http->requests[0]['params']['created']['gte']);
+    }
+
+    public function test_session_recovery_does_not_choose_between_duplicate_matching_sessions(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->created_at = now()->subMinutes(5);
+        $attempt->provider_snapshot = ['checkout_creation_started' => true];
+        $metadata = ['payment_offer_id' => '12', 'payment_attempt_id' => '34'];
+        $this->http->responses[] = [
+            'object' => 'list',
+            'data' => [
+                ['id' => 'cs_first', 'object' => 'checkout.session', 'metadata' => $metadata],
+                ['id' => 'cs_second', 'object' => 'checkout.session', 'metadata' => $metadata],
+            ],
+            'has_more' => false,
+            'url' => '/v1/checkout/sessions',
+        ];
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $this->expectException(PaymentGatewayException::class);
+        $gateway->inspectAttempt($attempt);
+    }
+
+    public function test_reconciliation_rejects_mismatched_stripe_metadata(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->provider_checkout_session_id = 'cs_test_embedded';
+        $response = $this->stripePaymentSession('complete', 'paid', 'succeeded');
+        $response['metadata']['payment_attempt_id'] = '999';
+        $this->http->responses[] = $response;
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $this->expectException(PaymentGatewayException::class);
+        $gateway->inspectAttempt($attempt);
+    }
+
+    public function test_expired_direct_hold_invalidates_an_open_session_before_reporting_expiry(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->provider_checkout_session_id = 'cs_test_embedded';
+        $open = $this->stripePaymentSession('open', 'unpaid', 'requires_payment_method');
+        $open['payment_intent'] = null;
+        $expired = $open;
+        $expired['status'] = 'expired';
+        $this->http->responses = [$open, $expired, $expired];
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $snapshot = $gateway->inspectAttempt($attempt, expireOpen: true);
+
+        $this->assertSame(PaymentStatus::EXPIRED, $snapshot->status);
+        $this->assertStringEndsWith('/v1/checkout/sessions/cs_test_embedded/expire', $this->http->requests[1]['url']);
+        $this->assertSame('POST', strtoupper($this->http->requests[1]['method']));
+        $this->assertSame('GET', strtoupper($this->http->requests[2]['method']));
+    }
+
+    /** @return array<string, mixed> */
+    private function stripePaymentSession(string $status, string $paymentStatus, string $intentStatus): array
+    {
+        $metadata = ['payment_offer_id' => '12', 'payment_attempt_id' => '34'];
+
+        return [
+            'id' => 'cs_test_embedded', 'object' => 'checkout.session', 'mode' => 'payment',
+            'status' => $status, 'payment_status' => $paymentStatus, 'livemode' => false,
+            'amount_total' => 40250, 'currency' => 'eur', 'expires_at' => 1800000000, 'metadata' => $metadata,
+            'payment_intent' => [
+                'id' => 'pi_test_embedded', 'object' => 'payment_intent', 'status' => $intentStatus,
+                'livemode' => false, 'amount' => 40250, 'amount_received' => 40250, 'currency' => 'eur',
+                'metadata' => $metadata,
+                'latest_charge' => [
+                    'id' => 'ch_test_embedded', 'object' => 'charge', 'paid' => true,
+                    'captured' => true, 'created' => 1700000000,
+                ],
+            ],
+        ];
+    }
+
     private function offer(): PaymentOffer
     {
         $offer = new PaymentOffer([

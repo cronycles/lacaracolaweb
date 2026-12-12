@@ -41,129 +41,57 @@ class PaymentCheckoutService
             throw new PaymentCheckoutUnavailable('The direct checkout hold has expired.');
         }
 
-        for ($generation = 0; $generation < 2; $generation++) {
-            $attempt = $this->offers->startAttempt($offer->id);
+        $attempt = $this->offers->startAttempt($offer->id);
 
-            if ($attempt->provider_checkout_session_id !== null) {
-                try {
-                    $checkout = $this->gateway->retrieveCheckout($attempt);
-                } catch (PaymentGatewayException $exception) {
-                    if ($exception->outcomeUncertain) {
-                        $this->offers->markAttemptUncertain($attempt->id, $exception->providerCode);
-                    } else {
-                        $this->offers->markAttemptFailed($attempt->id, $exception->providerCode);
-                    }
-
-                    throw $exception;
-                }
-
-                if ($checkout->status === PaymentStatus::EXPIRED) {
-                    $this->offers->markAttemptExpired($attempt->id);
-                    if ($offer->flow === PaymentOffer::FLOW_DIRECT) {
-                        throw new PaymentCheckoutUnavailable('The direct checkout session has expired.');
-                    }
-
-                    continue;
-                }
-
-                if (in_array($checkout->status, [PaymentStatus::FAILED, PaymentStatus::CANCELLED], true)) {
-                    $this->offers->markAttemptFailed($attempt->id, $checkout->status->value);
-
-                    continue;
-                }
-
-                if (in_array($checkout->status, [PaymentStatus::PROCESSING, PaymentStatus::SUCCEEDED], true)) {
-                    $this->offers->markAttemptProcessing($attempt->id);
-                }
-
-                if ($checkout->status === PaymentStatus::OPEN && $attempt->state === PaymentAttempt::STATE_PROCESSING) {
-                    return new GatewayCheckoutSession(
-                        $checkout->sessionId,
-                        null,
-                        PaymentStatus::PROCESSING,
-                        $checkout->expiresAt,
-                        $checkout->paymentId,
-                    );
-                }
-
-                if ($checkout->status === PaymentStatus::UNKNOWN || (
-                    $checkout->status === PaymentStatus::OPEN
-                    && (
-                        $checkout->clientSecret === null
-                        || $checkout->expiresAt === null
-                        || $checkout->expiresAt <= now()->toDateTimeImmutable()
-                        || $checkout->expiresAt > now()->addHours(24)->toDateTimeImmutable()
-                    )
-                )) {
-                    $this->offers->markAttemptUncertain($attempt->id, 'checkout_not_ready');
-
-                    throw new PaymentGatewayException(
-                        'Stripe did not return a usable embedded checkout session.',
-                        true,
-                        'checkout_not_ready',
-                    );
-                }
-
-                if ($checkout->status === PaymentStatus::OPEN && $attempt->state === PaymentAttempt::STATE_UNCERTAIN) {
-                    $this->offers->markAttemptOpen(
-                        $attempt->id,
-                        $checkout->sessionId,
-                        $checkout->expiresAt,
-                        $checkout->paymentId,
-                    );
-                }
-
-                return $checkout;
-            }
-
+        if ($attempt->provider_checkout_session_id !== null) {
             try {
-                $checkout = $this->gateway->createCheckout($offer, $attempt, $returnUrl);
+                $checkout = $this->gateway->retrieveCheckout($attempt);
             } catch (PaymentGatewayException $exception) {
-                if ($exception->outcomeUncertain) {
-                    $this->offers->markAttemptUncertain($attempt->id, $exception->providerCode);
-                } else {
-                    $this->offers->markAttemptFailed($attempt->id, $exception->providerCode);
-                }
-
-                throw $exception;
-            }
-
-            if ($checkout->status === PaymentStatus::EXPIRED) {
-                $this->offers->markAttemptExpired($attempt->id);
-                if ($offer->flow === PaymentOffer::FLOW_DIRECT) {
-                    throw new PaymentCheckoutUnavailable('The direct checkout session has expired.');
-                }
-
-                continue;
-            }
-
-            if (in_array($checkout->status, [PaymentStatus::FAILED, PaymentStatus::CANCELLED], true)) {
-                $this->offers->markAttemptFailed($attempt->id, $checkout->status->value);
-
-                continue;
-            }
-
-            if ($checkout->expiresAt === null) {
-                $this->offers->markAttemptUncertain($attempt->id, 'missing_session_expiry');
+                $this->offers->markAttemptUncertain($attempt->id, $exception->providerCode);
 
                 throw new PaymentGatewayException(
-                    'The checkout session did not include an expiry.',
+                    'The existing checkout outcome is awaiting reconciliation.',
                     true,
-                    'missing_session_expiry',
+                    $exception->providerCode,
+                    $exception,
                 );
             }
 
-            $this->offers->markAttemptOpen(
-                $attempt->id,
-                $checkout->sessionId,
-                $checkout->expiresAt,
-                $checkout->paymentId,
-            );
+            if ($checkout->status === PaymentStatus::EXPIRED) {
+                $this->offers->markAttemptUncertain($attempt->id, 'expiry_unverified');
+                throw new PaymentGatewayException('The checkout expiry is awaiting reconciliation.', true, 'expiry_unverified');
+            }
+
+            if (in_array($checkout->status, [PaymentStatus::FAILED, PaymentStatus::CANCELLED], true)) {
+                $this->offers->markAttemptUncertain($attempt->id, 'payment_unverified');
+                throw new PaymentGatewayException('The checkout outcome is awaiting reconciliation.', true, 'payment_unverified');
+            }
 
             if (in_array($checkout->status, [PaymentStatus::PROCESSING, PaymentStatus::SUCCEEDED], true)) {
                 $this->offers->markAttemptProcessing($attempt->id);
-            } elseif ($checkout->status === PaymentStatus::UNKNOWN || $checkout->clientSecret === null) {
+            }
+
+            if ($checkout->status === PaymentStatus::OPEN && $attempt->state === PaymentAttempt::STATE_PROCESSING) {
+                return new GatewayCheckoutSession(
+                    $checkout->sessionId,
+                    null,
+                    PaymentStatus::PROCESSING,
+                    $checkout->expiresAt,
+                    $checkout->paymentId,
+                );
+            }
+
+            if ($checkout->status === PaymentStatus::UNKNOWN || (
+                $checkout->status === PaymentStatus::OPEN
+                && (
+                    $checkout->clientSecret === null
+                    || $checkout->expiresAt === null
+                    || $checkout->expiresAt <= now()->toDateTimeImmutable()
+                    || $checkout->expiresAt > now()->addHours(24)->toDateTimeImmutable()
+                )
+            )) {
                 $this->offers->markAttemptUncertain($attempt->id, 'checkout_not_ready');
+
                 throw new PaymentGatewayException(
                     'Stripe did not return a usable embedded checkout session.',
                     true,
@@ -171,9 +99,96 @@ class PaymentCheckoutService
                 );
             }
 
+            if ($checkout->status === PaymentStatus::OPEN && $attempt->state === PaymentAttempt::STATE_UNCERTAIN) {
+                $this->offers->markAttemptOpen(
+                    $attempt->id,
+                    $checkout->sessionId,
+                    $checkout->expiresAt,
+                    $checkout->paymentId,
+                );
+            }
+
             return $checkout;
         }
 
-        throw new PaymentCheckoutUnavailable('A valid checkout session could not be created.');
+        if ($attempt->state === PaymentAttempt::STATE_UNCERTAIN) {
+            throw new PaymentGatewayException(
+                'The checkout outcome is awaiting reconciliation.',
+                true,
+                'missing_session',
+            );
+        }
+
+        if (! $this->offers->claimCheckoutCreation($attempt->id)) {
+            throw new PaymentGatewayException(
+                'Checkout creation is already in progress or awaiting reconciliation.',
+                true,
+                'creation_in_progress',
+            );
+        }
+
+        try {
+            $checkout = $this->gateway->createCheckout($offer, $attempt, $returnUrl);
+        } catch (PaymentGatewayException $exception) {
+            if ($exception->outcomeUncertain) {
+                $this->offers->markAttemptUncertain($attempt->id, $exception->providerCode);
+            } else {
+                $this->offers->markAttemptFailed($attempt->id, $exception->providerCode);
+            }
+
+            throw $exception;
+        }
+
+        if ($checkout->status === PaymentStatus::EXPIRED) {
+            $this->offers->recordUncertainSession($attempt->id, $checkout->sessionId);
+            throw new PaymentGatewayException('The checkout expiry is awaiting reconciliation.', true, 'expiry_unverified');
+        }
+
+        if (in_array($checkout->status, [PaymentStatus::FAILED, PaymentStatus::CANCELLED], true)) {
+            $this->offers->recordUncertainSession($attempt->id, $checkout->sessionId);
+            throw new PaymentGatewayException('The checkout outcome is awaiting reconciliation.', true, 'payment_unverified');
+        }
+
+        if ($checkout->expiresAt === null
+            || $checkout->expiresAt <= now()->toDateTimeImmutable()
+            || $checkout->expiresAt > now()->addHours(24)->toDateTimeImmutable()) {
+            $this->offers->recordUncertainSession($attempt->id, $checkout->sessionId);
+
+            throw new PaymentGatewayException(
+                'The checkout session did not include a usable expiry.',
+                true,
+                'missing_session_expiry',
+            );
+        }
+
+        $storedAttempt = $this->offers->markAttemptOpen(
+            $attempt->id,
+            $checkout->sessionId,
+            $checkout->expiresAt,
+            $checkout->paymentId,
+        );
+
+        if (in_array($storedAttempt->state, [PaymentAttempt::STATE_PROCESSING, PaymentAttempt::STATE_PAID], true)) {
+            return new GatewayCheckoutSession(
+                $checkout->sessionId,
+                null,
+                PaymentStatus::PROCESSING,
+                $checkout->expiresAt,
+                $checkout->paymentId,
+            );
+        }
+
+        if (in_array($checkout->status, [PaymentStatus::PROCESSING, PaymentStatus::SUCCEEDED], true)) {
+            $this->offers->markAttemptProcessing($attempt->id);
+        } elseif ($checkout->status === PaymentStatus::UNKNOWN || $checkout->clientSecret === null) {
+            $this->offers->markAttemptUncertain($attempt->id, 'checkout_not_ready');
+            throw new PaymentGatewayException(
+                'Stripe did not return a usable embedded checkout session.',
+                true,
+                'checkout_not_ready',
+            );
+        }
+
+        return $checkout;
     }
 }

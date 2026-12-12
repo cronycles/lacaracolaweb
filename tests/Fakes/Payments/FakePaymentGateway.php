@@ -8,12 +8,15 @@ use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Services\Payments\GatewayCheckoutSession;
+use App\Services\Payments\GatewayPaymentSnapshot;
 use App\Services\Payments\NormalizedPaymentEvent;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentStatus;
 
 class FakePaymentGateway implements PaymentGatewayInterface
 {
+    public string $provider = 'fake';
+
     /**
      * @var list<array{
      *     flow: string,
@@ -35,11 +38,18 @@ class FakePaymentGateway implements PaymentGatewayInterface
 
     public ?PaymentGatewayException $nextCreateException = null;
 
+    public ?PaymentGatewayException $nextRetrieveException = null;
+
     public int $retrievalCalls = 0;
+
+    /** @var array<int, GatewayPaymentSnapshot> */
+    public array $snapshots = [];
+
+    public ?PaymentGatewayException $nextInspectException = null;
 
     public function providerName(): string
     {
-        return 'fake';
+        return $this->provider;
     }
 
     public function isLiveMode(): bool
@@ -87,6 +97,13 @@ class FakePaymentGateway implements PaymentGatewayInterface
     {
         $this->retrievalCalls++;
 
+        if ($this->nextRetrieveException !== null) {
+            $exception = $this->nextRetrieveException;
+            $this->nextRetrieveException = null;
+
+            throw $exception;
+        }
+
         return $this->retrievalOverrides[$attempt->id]
             ?? $this->sessions[$attempt->id]
             ?? throw new PaymentGatewayException('Fake session not found.', false, 'missing_session');
@@ -95,6 +112,23 @@ class FakePaymentGateway implements PaymentGatewayInterface
     public function expireCheckout(PaymentAttempt $attempt): PaymentStatus
     {
         return PaymentStatus::EXPIRED;
+    }
+
+    public function inspectAttempt(
+        PaymentAttempt $attempt,
+        ?string $sessionId = null,
+        ?string $paymentId = null,
+        bool $expireOpen = false,
+    ): GatewayPaymentSnapshot {
+        if ($this->nextInspectException !== null) {
+            $exception = $this->nextInspectException;
+            $this->nextInspectException = null;
+
+            throw $exception;
+        }
+
+        return $this->snapshots[$attempt->id]
+            ?? throw new PaymentGatewayException('Fake payment not found.', true, 'missing_session');
     }
 
     public function verifyNotification(string $payload, string $signature): NormalizedPaymentEvent
