@@ -359,7 +359,7 @@ Each checkout attempt belongs to an offer and records provider identity, provide
 
 #### Payment state and release paths
 
-The following describes the current service primitives, not a fully automated payment workflow. Webhook processing, scheduled reconciliation and expiry, owner cancellation/resend, and alerts are pending tasks 3.1–3.6. There is currently no wired admin action or scheduled job for these intervention paths. Keep unresolved dates blocked; investigate provider state and do not manually delete a hold or treat a browser return as proof of payment.
+The following describes the current service primitives, not a fully automated payment workflow. Inbox processing, scheduled reconciliation and expiry, owner cancellation/resend, and alerts are pending tasks 3.2–3.6. There is currently no wired admin action or scheduled job for these intervention paths. Keep unresolved dates blocked; investigate provider state and do not manually delete a hold or treat a browser return as proof of payment.
 
 | Offer state | Current meaning and release/intervention path |
 | --- | --- |
@@ -385,7 +385,7 @@ The following describes the current service primitives, not a fully automated pa
 
 #### `payment_event_inbox`
 
-Durable provider notification inbox, unique by `(provider, provider_event_id)`. Stores event type, account/mode, normalized payload, processing state/attempt count, receive/provider timestamps, and processing error. It does not store raw webhook bodies.
+Durable provider notification inbox, unique by `(provider, provider_event_id)`. Stores event type, account/mode, normalized status, offer/attempt and provider IDs, amount/currency, allowlisted object details, processing state/attempt count, receive/provider timestamps, and processing error. `provider_created_at` is serialized and read in UTC; the normalized payload also retains its Unix timestamp. It does not store raw webhook bodies or customer details. Signature-verified events are `received` when identity, account/mode, amounts and provider IDs match and successful payments are in eligible states; mismatches, late successes, unsupported events, and events arriving before their provider ID is recorded are `review` with a reason. Duplicate IDs do not overwrite the original record. Neither state confirms a payment; revalidation and reconciliation are pending task 3.2.
 
 #### `payment_notification_outbox`
 

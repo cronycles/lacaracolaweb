@@ -16,6 +16,7 @@ use Stripe\Exception\SignatureVerificationException;
 use Stripe\StripeClient;
 use Stripe\StripeObject;
 use Stripe\Webhook;
+use TypeError;
 use UnexpectedValueException;
 
 class StripePaymentGateway implements PaymentGatewayInterface
@@ -179,8 +180,27 @@ class StripePaymentGateway implements PaymentGatewayInterface
 
         try {
             $event = Webhook::constructEvent($payload, $signature, $secret);
-        } catch (SignatureVerificationException|UnexpectedValueException $exception) {
+        } catch (SignatureVerificationException|UnexpectedValueException|TypeError $exception) {
             throw new PaymentGatewayException('The Stripe notification is invalid.', false, 'invalid_notification', $exception);
+        }
+
+        if (
+            ($event->object ?? null) !== 'event'
+            || ! is_string($event->id ?? null)
+            || $event->id === ''
+            || strlen($event->id) > 255
+            || ! is_string($event->type ?? null)
+            || $event->type === ''
+            || strlen($event->type) > 100
+            || ! is_bool($event->livemode ?? null)
+            || ! is_int($event->created ?? null)
+            || $event->created <= 0
+            || $event->created > time() + 300
+            || (isset($event->account) && (! is_string($event->account) || $event->account === '' || strlen($event->account) > 255))
+            || ! (($event->data ?? null) instanceof StripeObject)
+            || ! (($event->data->object ?? null) instanceof StripeObject)
+        ) {
+            throw new PaymentGatewayException('The Stripe notification is invalid.', false, 'invalid_notification');
         }
 
         return $this->normalizeEvent($event);
@@ -268,18 +288,18 @@ class StripePaymentGateway implements PaymentGatewayInterface
     private function normalizeEvent(Event $event): NormalizedPaymentEvent
     {
         $object = $event->data->object;
-        $objectType = (string) ($object->object ?? '');
+        $objectType = is_string($object->object ?? null) ? $object->object : '';
         $eventType = (string) $event->type;
         $metadata = $object->metadata ?? [];
         $metadata = $metadata instanceof StripeObject ? $metadata->toArray() : (array) $metadata;
         $paymentIntent = $object->payment_intent ?? null;
         $paymentId = is_string($paymentIntent)
             ? $paymentIntent
-            : ($paymentIntent instanceof StripeObject ? $paymentIntent->id : null);
+            : ($paymentIntent instanceof StripeObject && is_string($paymentIntent->id ?? null) ? $paymentIntent->id : null);
         if ($paymentId === null && $objectType === 'payment_intent') {
             $paymentId = is_string($object->id ?? null) ? $object->id : null;
         }
-        $sessionId = $objectType === 'checkout.session' ? (string) $object->id : null;
+        $sessionId = $objectType === 'checkout.session' && is_string($object->id ?? null) ? $object->id : null;
         $amount = $object->amount_total ?? $object->amount ?? $object->amount_received ?? null;
         $status = match ($eventType) {
             'checkout.session.async_payment_succeeded',
@@ -291,8 +311,8 @@ class StripePaymentGateway implements PaymentGatewayInterface
             'payment_intent.requires_action' => PaymentStatus::PROCESSING,
             'payment_intent.canceled' => PaymentStatus::CANCELLED,
             'checkout.session.completed' => $this->checkoutStatus(
-                (string) ($object->status ?? ''),
-                isset($object->payment_status) ? (string) $object->payment_status : null,
+                is_string($object->status ?? null) ? $object->status : '',
+                is_string($object->payment_status ?? null) ? $object->payment_status : null,
             ),
             default => PaymentStatus::UNKNOWN,
         };
@@ -306,7 +326,7 @@ class StripePaymentGateway implements PaymentGatewayInterface
             $this->nullablePositiveInt($metadata['payment_attempt_id'] ?? null),
             $sessionId,
             $paymentId,
-            is_numeric($amount) ? (int) $amount : null,
+            is_int($amount) ? $amount : null,
             is_string($object->currency ?? null) ? strtoupper($object->currency) : null,
             (bool) ($event->livemode ?? false),
             is_string($event->account ?? null) ? $event->account : null,
@@ -316,6 +336,7 @@ class StripePaymentGateway implements PaymentGatewayInterface
                 'object_id' => is_string($object->id ?? null) ? $object->id : null,
                 'status' => is_string($object->status ?? null) ? $object->status : null,
                 'payment_status' => is_string($object->payment_status ?? null) ? $object->payment_status : null,
+                'amount_received' => is_int($object->amount_received ?? null) ? $object->amount_received : null,
                 'metadata' => array_intersect_key($metadata, array_flip(['payment_offer_id', 'payment_attempt_id'])),
             ],
         );

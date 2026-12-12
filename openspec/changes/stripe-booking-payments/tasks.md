@@ -17,7 +17,7 @@
 
 ## 3. Verified payments, reconciliation and accounting
 
-- [ ] 3.1 Implement the signed raw-body webhook, durable event inbox and account/mode/amount/currency/attempt validation; verify invalid signatures, mismatched data, duplicate and reordered events cannot confirm or duplicate a payment.
+- [x] 3.1 Implement the signed raw-body webhook, durable event inbox and account/mode/amount/currency/attempt validation; verify invalid signatures, mismatched data, duplicate and reordered events cannot confirm or duplicate a payment.
 - [ ] 3.2 Implement payment finalization and scheduled reconciliation of missed notifications, processing, direct hold expiry and provider unavailability; verify browser return alone cannot confirm, late success is quarantined, uncertain payments remain blocked except owner-confirmed manual cancellation, and retries recover safely.
 - [ ] 3.3 Integrate verified gross receipts, payment dates, Stripe fees, net proceeds, partial/full refunds and disputes with admin financial views; verify idempotence, authorization, pending data, no duplicated income, unchanged parking/service flags and transparent refund adjustments.
 - [ ] 3.4 Implement direct hold expiry and owner-controlled cancellation/resend with safe session invalidation; verify the approved link remains usable after the indicative period, session recreation, price changes, concurrent payment and no double charge.
