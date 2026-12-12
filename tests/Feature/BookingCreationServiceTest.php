@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Models\Person;
 use App\Services\BookingCreationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -33,7 +34,7 @@ class BookingCreationServiceTest extends TestCase
             'email' => 'anna@example.com',
         ]);
 
-        $booking = (new BookingCreationService)->createFromParsed([
+        $booking = app(BookingCreationService::class)->createFromParsed([
             'first_name' => 'Anna',
             'last_name' => 'Verdi',
             'email' => 'anna@example.com',
@@ -63,7 +64,7 @@ class BookingCreationServiceTest extends TestCase
 
     public function test_create_from_parsed_creates_new_person_when_no_match(): void
     {
-        $booking = (new BookingCreationService)->createFromParsed([
+        $booking = app(BookingCreationService::class)->createFromParsed([
             'first_name' => 'Luca',
             'last_name' => 'Bianchi',
             'email' => null,
@@ -83,9 +84,53 @@ class BookingCreationServiceTest extends TestCase
         $this->assertSame('Bianchi', $booking->person->last_name);
     }
 
+    public function test_import_rejects_an_overlapping_booking_without_creating_a_guest(): void
+    {
+        app(BookingCreationService::class)->createFromParsed([
+            'first_name' => 'Luca',
+            'last_name' => 'Bianchi',
+            'email' => null,
+            'phone' => null,
+            'checkin' => '2030-09-10',
+            'checkout' => '2030-09-14',
+            'adults' => 2,
+            'children' => 0,
+            'babies' => 0,
+            'pets' => 0,
+            'source' => 'interhome',
+            'external_ref' => 'REF123',
+            'notes' => null,
+        ]);
+
+        try {
+            app(BookingCreationService::class)->createFromParsed([
+                'first_name' => 'Marco',
+                'last_name' => 'Rossi',
+                'email' => null,
+                'phone' => null,
+                'checkin' => '2030-09-13',
+                'checkout' => '2030-09-16',
+                'adults' => 2,
+                'children' => 0,
+                'babies' => 0,
+                'pets' => 0,
+                'source' => 'interhome',
+                'external_ref' => 'REF456',
+                'notes' => null,
+            ]);
+
+            $this->fail('An overlapping booking should have been rejected.');
+        } catch (RuntimeException $exception) {
+            $this->assertSame(__('app.booking_dates_unavailable'), $exception->getMessage());
+        }
+
+        $this->assertSame(1, Person::count());
+        $this->assertDatabaseCount('bookings', 1);
+    }
+
     public function test_preview_match_does_not_create_or_persist_anything(): void
     {
-        $service = new BookingCreationService;
+        $service = app(BookingCreationService::class);
 
         $match = $service->previewMatch([
             'first_name' => 'Nobody',
@@ -116,7 +161,7 @@ class BookingCreationServiceTest extends TestCase
 
         $this->assertTrue($existing->fresh()->trashed());
 
-        $person = (new BookingCreationService)->findOrCreatePerson([
+        $person = app(BookingCreationService::class)->findOrCreatePerson([
             'first_name' => 'Daniele',
             'last_name' => 'Crosetti',
             'email' => 'cronycles@gmail.com',

@@ -26,7 +26,7 @@ return new class extends Migration
             $table->text('latest_error')->nullable();
             $table->timestamps();
 
-            $table->index(['enabled', 'last_successful_sync_at']);
+            $table->index(['enabled', 'last_successful_sync_at'], 'ecp_enabled_synced_idx');
         });
     }
 

@@ -10,6 +10,7 @@ use App\Mail\BookingRequestPendingMail;
 use App\Models\AvailabilityBlock;
 use App\Models\BookingRequest;
 use App\Models\Setting;
+use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\PricingQuoteService;
 use Illuminate\Http\JsonResponse;
@@ -90,8 +91,12 @@ class BookingController extends Controller
      * Handle availability request form submission (flow B).
      * Sends an email notification to the owner and redirects to thank-you page.
      */
-    public function requestAvailability(Request $request, PricingQuoteService $pricingQuoteService, AvailabilityService $availabilityService): RedirectResponse|JsonResponse
-    {
+    public function requestAvailability(
+        Request $request,
+        PricingQuoteService $pricingQuoteService,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse|JsonResponse {
         // Honeypot: bots fill hidden fields that humans never see
         if ($request->filled('website')) {
             return $request->wantsJson()
@@ -161,7 +166,59 @@ class BookingController extends Controller
             return back()->withErrors(['checkout' => $error])->withInput();
         }
 
-        if (! $availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
+        // Recalculate the price server-side (never trust a client-submitted amount)
+        // so the owner can see the guest's quoted price in the requests queue and
+        // have it pre-filled into the booking's financial fields on acceptance.
+        $parkingRequested = (bool) ($data['parking_requested'] ?? false);
+        $quote = $pricingQuoteService->calculate($data['checkin'], $data['checkout'], $guests, $parkingRequested);
+
+        $bookingRequest = $availabilityLockService->synchronize(function () use (
+            $data,
+            $availabilityService,
+            $request,
+            $parkingRequested,
+            $quote,
+        ): ?BookingRequest {
+            if (! $availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
+                return null;
+            }
+
+            $bookingRequest = BookingRequest::create([
+                'first_name' => $data['first_name'],
+                'last_name' => $data['last_name'],
+                'email' => $data['email'],
+                'phone' => $data['phone'] ?? null,
+                'checkin' => $data['checkin'],
+                'checkout' => $data['checkout'],
+                'adults' => $data['adults'],
+                'children' => $data['children'] ?? 0,
+                'babies' => $data['babies'] ?? 0,
+                'pets' => $data['pets'] ?? 0,
+                'parking_requested' => $parkingRequested,
+                'message' => $data['message'] ?? null,
+                'newsletter' => (bool) ($data['newsletter'] ?? false),
+                'terms_accepted_at' => now(),
+                'ip_address' => $request->ip(),
+                'user_agent' => substr((string) $request->userAgent(), 0, 255),
+                'locale' => app()->getLocale(),
+                'estimated_stay_amount' => $quote['available'] ? $quote['stay_cents'] / 100 : null,
+                'estimated_cleaning_amount' => $quote['available'] ? $quote['cleaning_cents'] / 100 : null,
+                'estimated_linen_amount' => $quote['available'] ? $quote['linen_cents'] / 100 : null,
+                'estimated_parking_amount' => $quote['available'] && $parkingRequested ? $quote['parking_cents'] / 100 : null,
+                'estimated_total_amount' => $quote['available'] ? $quote['total_cents'] / 100 : null,
+            ]);
+
+            AvailabilityBlock::create([
+                'start_date' => $bookingRequest->checkin,
+                'end_date' => $bookingRequest->checkout,
+                'reason' => 'pending',
+                'booking_request_id' => $bookingRequest->id,
+            ]);
+
+            return $bookingRequest;
+        });
+
+        if ($bookingRequest === null) {
             $error = __('app.booking_dates_unavailable');
 
             if ($request->wantsJson()) {
@@ -171,46 +228,7 @@ class BookingController extends Controller
             return back()->withErrors(['checkin' => $error])->withInput();
         }
 
-        // Store in session for thank-you page (non-AJAX fallback)
         session()->flash('booking_request', $data);
-
-        // Recalculate the price server-side (never trust a client-submitted amount)
-        // so the owner can see the guest's quoted price in the requests queue and
-        // have it pre-filled into the booking's financial fields on acceptance.
-        $parkingRequested = (bool) ($data['parking_requested'] ?? false);
-        $quote = $pricingQuoteService->calculate($data['checkin'], $data['checkout'], $guests, $parkingRequested);
-
-        $bookingRequest = BookingRequest::create([
-            'first_name' => $data['first_name'],
-            'last_name' => $data['last_name'],
-            'email' => $data['email'],
-            'phone' => $data['phone'] ?? null,
-            'checkin' => $data['checkin'],
-            'checkout' => $data['checkout'],
-            'adults' => $data['adults'],
-            'children' => $data['children'] ?? 0,
-            'babies' => $data['babies'] ?? 0,
-            'pets' => $data['pets'] ?? 0,
-            'parking_requested' => $parkingRequested,
-            'message' => $data['message'] ?? null,
-            'newsletter' => (bool) ($data['newsletter'] ?? false),
-            'terms_accepted_at' => now(),
-            'ip_address' => $request->ip(),
-            'user_agent' => substr((string) $request->userAgent(), 0, 255),
-            'locale' => app()->getLocale(),
-            'estimated_stay_amount' => $quote['available'] ? $quote['stay_cents'] / 100 : null,
-            'estimated_cleaning_amount' => $quote['available'] ? $quote['cleaning_cents'] / 100 : null,
-            'estimated_linen_amount' => $quote['available'] ? $quote['linen_cents'] / 100 : null,
-            'estimated_parking_amount' => $quote['available'] && $parkingRequested ? $quote['parking_cents'] / 100 : null,
-            'estimated_total_amount' => $quote['available'] ? $quote['total_cents'] / 100 : null,
-        ]);
-
-        AvailabilityBlock::create([
-            'start_date' => $bookingRequest->checkin,
-            'end_date' => $bookingRequest->checkout,
-            'reason' => 'pending',
-            'booking_request_id' => $bookingRequest->id,
-        ]);
 
         try {
             Mail::to(config('apartment.email'))->send(new BookingRequestMail($data, $bookingRequest));

@@ -44,8 +44,17 @@ class HomeController extends Controller
         $manualBlocks = AvailabilityBlock::query()
             ->whereNull('booking_id')
             ->whereNull('booking_request_id')
+            ->whereIn('reason', ['owner', 'maintenance'])
             ->whereDate('start_date', '<=', $windowEnd->toDateString())
             ->whereDate('end_date', '>=', $today->toDateString())
+            ->get(['start_date', 'end_date']);
+
+        $paymentHolds = AvailabilityBlock::query()
+            ->whereNull('booking_id')
+            ->whereNull('booking_request_id')
+            ->where('reason', 'pending_payment')
+            ->whereDate('start_date', '<=', $windowEnd->toDateString())
+            ->whereDate('end_date', '>', $today->toDateString())
             ->get(['start_date', 'end_date']);
 
         $pendingBlocks = AvailabilityBlock::query()
@@ -86,6 +95,20 @@ class HomeController extends Controller
             }
 
             while ($cursor->lte($endDate)) {
+                $dates[$cursor->format('Y-m-d')] = true;
+                $cursor->addDay();
+            }
+        }
+
+        foreach ($paymentHolds as $hold) {
+            $cursor = Carbon::parse($hold->start_date)->startOfDay();
+            $endDate = Carbon::parse($hold->end_date)->startOfDay();
+
+            if ($cursor->lt($today)) {
+                $cursor = $today->copy();
+            }
+
+            while ($cursor->lt($endDate)) {
                 $dates[$cursor->format('Y-m-d')] = true;
                 $cursor->addDay();
             }

@@ -95,6 +95,17 @@ class GoogleCalendarPushService
         AvailabilityBlock::query()
             ->whereNull('booking_id')
             ->whereNull('booking_request_id')
+            ->where('reason', 'pending_payment')
+            ->each(function (AvailabilityBlock $block) use ($events): void {
+                $events->put(
+                    $this->uid('payment-hold', $block->id),
+                    ['start' => $block->start_date, 'end' => $this->exclusiveEndDate($block->start_date, $block->end_date)]
+                );
+            });
+
+        AvailabilityBlock::query()
+            ->whereNull('booking_id')
+            ->whereNull('booking_request_id')
             ->whereIn('reason', ['owner', 'maintenance'])
             ->each(function (AvailabilityBlock $block) use ($events): void {
                 $events->put(
@@ -170,7 +181,7 @@ class GoogleCalendarPushService
         return $map;
     }
 
-    private function buildClient(): GoogleCalendarService
+    protected function buildClient(): GoogleCalendarService
     {
         $credentialsPath = (string) config('apartment.google_calendar_push.credentials_path', '');
         if ($credentialsPath === '' || ! is_readable($credentialsPath)) {

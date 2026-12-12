@@ -9,6 +9,7 @@ use App\Models\ExternalCalendarProvider;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\ExternalCalendarSyncService;
+use App\Services\Payments\PaymentPolicySettings;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -37,7 +38,7 @@ class SettingsController extends Controller
     ];
 
     /** Show the settings page. */
-    public function index(): View
+    public function index(PaymentPolicySettings $paymentPolicy): View
     {
         $this->authorizeExternalCalendars();
 
@@ -51,6 +52,8 @@ class SettingsController extends Controller
             'calendarProviders' => $this->calendarProviders(),
             'calendarExportUrl' => route('calendar.export.tokenized', ['token' => config('apartment.calendar.export_token')]),
             'pricingSettings' => $this->pricingSettings(),
+            'paymentSettings' => $paymentPolicy->current(),
+            'stripeCredentialsReady' => $this->stripeCredentialsReady(),
         ]);
     }
 
@@ -73,6 +76,33 @@ class SettingsController extends Controller
         Setting::set('booking_external_url', $data['booking_external_url'] ?? '');
 
         return back()->with('success', 'Impostazioni salvate con successo.');
+    }
+
+    public function updatePaymentSettings(Request $request, PaymentPolicySettings $paymentPolicy): RedirectResponse
+    {
+        $data = $request->validate([
+            'stripe_enabled' => ['required', 'boolean'],
+            'stripe_approved_payment_period_hours' => ['required', 'integer', 'min:1', 'max:720'],
+            'stripe_direct_hold_minutes' => ['required', 'integer', 'min:30', 'max:1440'],
+            'stripe_processing_alert_minutes' => ['required', 'integer', 'min:1', 'max:1440'],
+            'stripe_free_cancellation_days' => ['required', 'integer', 'min:0', 'max:365'],
+        ]);
+
+        if ((bool) $data['stripe_enabled'] && ! $this->stripeCredentialsReady()) {
+            return back()->withInput()->withErrors([
+                'stripe_enabled' => 'Per attivare Stripe configura prima chiavi coerenti, segreto webhook e URL HTTPS nell’ambiente.',
+            ]);
+        }
+
+        $paymentPolicy->update(
+            (bool) $data['stripe_enabled'],
+            (int) $data['stripe_approved_payment_period_hours'],
+            (int) $data['stripe_direct_hold_minutes'],
+            (int) $data['stripe_processing_alert_minutes'],
+            (int) $data['stripe_free_cancellation_days'],
+        );
+
+        return back()->with('success', 'Impostazioni dei pagamenti salvate.');
     }
 
     /** Persist tax/portal-commission/length-discount pricing settings. */
@@ -269,6 +299,25 @@ class SettingsController extends Controller
     private function authorizeExternalCalendars(): void
     {
         abort_unless(Auth::user() instanceof User && in_array(Auth::user()->role?->name, ['host_owner', 'super_admin'], true), 403);
+    }
+
+    private function stripeCredentialsReady(): bool
+    {
+        $mode = (string) config('services.stripe.mode');
+        $publicKey = (string) config('services.stripe.key');
+        $secretKey = (string) config('services.stripe.secret');
+        $webhookSecret = (string) config('services.stripe.webhook_secret');
+
+        if (! in_array($mode, ['test', 'live'], true)) {
+            return false;
+        }
+
+        $scheme = parse_url((string) config('app.url'), PHP_URL_SCHEME);
+
+        return str_starts_with($publicKey, "pk_{$mode}_")
+            && str_starts_with($secretKey, "sk_{$mode}_")
+            && str_starts_with($webhookSecret, 'whsec_')
+            && $scheme === 'https';
     }
 
     private function ensureKnownCalendarProvider(ExternalCalendarProvider $provider): void

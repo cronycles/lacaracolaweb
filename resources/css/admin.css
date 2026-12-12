@@ -214,6 +214,7 @@ body {
 .badge--interhome { background: #fef9c3; color: #854d0e; }
 .badge--owner     { background: #f3e8ff; color: #6b21a8; }
 .badge--maintenance { background: #fef3c7; color: #92400e; }
+.badge--payment-pending { background: #ccfbf1; color: #115e59; }
 .badge--booked    { background: #dcfce7; color: #166534; }
 .badge--canceled  { background: #fee2e2; color: #991b1b; }
 .badge--paid      { background: #dcfce7; color: #166534; }
@@ -779,6 +780,7 @@ a.pagination__link:hover { background: #f1f5f9; border-color: #c7d2d8; }
 .dot-booked      { background: #30596C; }
 .dot-owner       { background: #9333ea; }
 .dot-maintenance { background: #f59e0b; }
+.dot-payment-pending { background: #0f766e; }
 
 .event-list { list-style: none; }
 .event-item {
@@ -798,6 +800,7 @@ a.pagination__link:hover { background: #f1f5f9; border-color: #c7d2d8; }
 .event-item__bar--booked { background: #30596C; }
 .event-item__bar--owner  { background: #9333ea; }
 .event-item__bar--maintenance { background: #f59e0b; }
+.event-item__bar--payment-pending { background: #0f766e; }
 .event-item__bar--canceled { background: #ef4444; }
 .event-item__dates {
     font-size: .8rem;

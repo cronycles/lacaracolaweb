@@ -29,6 +29,12 @@ class IcalCalendarExportService
         AvailabilityBlock::query()
             ->whereNull('booking_id')
             ->whereNull('booking_request_id')
+            ->where('reason', 'pending_payment')
+            ->each(fn (AvailabilityBlock $block) => $this->addBlockedEvent($calendar, 'payment-hold', $block->id, $block->start_date, $block->end_date));
+
+        AvailabilityBlock::query()
+            ->whereNull('booking_id')
+            ->whereNull('booking_request_id')
             ->whereIn('reason', ['owner', 'maintenance'])
             ->each(fn (AvailabilityBlock $block) => $this->addBlockedEvent($calendar, 'block', $block->id, $block->start_date, $block->end_date));
 

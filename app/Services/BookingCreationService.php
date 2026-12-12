@@ -7,12 +7,18 @@ namespace App\Services;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\Person;
+use RuntimeException;
 
 /**
  * Creates a booking (+ person + availability block) from normalized imported data.
  */
 class BookingCreationService
 {
+    public function __construct(
+        private readonly AvailabilityService $availabilityService,
+        private readonly AvailabilityLockService $availabilityLockService,
+    ) {}
+
     /**
      * Find or create the guest and persist a booking + availability block.
      *
@@ -34,34 +40,40 @@ class BookingCreationService
      */
     public function createFromParsed(array $data): Booking
     {
-        $person = $this->findOrCreatePerson([
-            'first_name' => $data['first_name'],
-            'last_name' => $data['last_name'],
-            'email' => $data['email'] ?? null,
-            'phone' => $data['phone'] ?? null,
-        ]);
+        return $this->availabilityLockService->synchronize(function () use ($data): Booking {
+            if (! $this->availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
+                throw new RuntimeException(__('app.booking_dates_unavailable'));
+            }
 
-        $booking = Booking::create([
-            'person_id' => $person->id,
-            'checkin' => $data['checkin'],
-            'checkout' => $data['checkout'],
-            'adults' => $data['adults'],
-            'children' => $data['children'] ?? 0,
-            'babies' => $data['babies'] ?? 0,
-            'pets' => $data['pets'] ?? 0,
-            'source' => $data['source'],
-            'external_ref' => $data['external_ref'] ?? null,
-            'notes' => $data['notes'] ?? null,
-        ]);
+            $person = $this->findOrCreatePerson([
+                'first_name' => $data['first_name'],
+                'last_name' => $data['last_name'],
+                'email' => $data['email'] ?? null,
+                'phone' => $data['phone'] ?? null,
+            ]);
 
-        AvailabilityBlock::create([
-            'start_date' => $data['checkin'],
-            'end_date' => $data['checkout'],
-            'reason' => 'booked',
-            'booking_id' => $booking->id,
-        ]);
+            $booking = Booking::create([
+                'person_id' => $person->id,
+                'checkin' => $data['checkin'],
+                'checkout' => $data['checkout'],
+                'adults' => $data['adults'],
+                'children' => $data['children'] ?? 0,
+                'babies' => $data['babies'] ?? 0,
+                'pets' => $data['pets'] ?? 0,
+                'source' => $data['source'],
+                'external_ref' => $data['external_ref'] ?? null,
+                'notes' => $data['notes'] ?? null,
+            ]);
 
-        return $booking;
+            AvailabilityBlock::create([
+                'start_date' => $data['checkin'],
+                'end_date' => $data['checkout'],
+                'reason' => 'booked',
+                'booking_id' => $booking->id,
+            ]);
+
+            return $booking;
+        });
     }
 
     /**
@@ -75,7 +87,7 @@ class BookingCreationService
      *
      * @param  array{first_name: string, last_name: string, email: string|null, phone: string|null}  $data
      */
-    public function findOrCreatePerson(array $data): Person
+    public function findOrCreatePerson(array $data, bool $subscribeToNewsletter = true): Person
     {
         $person = $this->matchExistingPerson($data);
 
@@ -104,7 +116,9 @@ class BookingCreationService
             $person->save();
         }
 
-        $person->autoSubscribeToNewsletter();
+        if ($subscribeToNewsletter) {
+            $person->autoSubscribeToNewsletter();
+        }
 
         return $person;
     }

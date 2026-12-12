@@ -116,14 +116,14 @@
                             @endphp
                             <tr class="{{ $isToday ? 'row--today' : ($isPast ? 'row--past' : '') }}">
                                 <td style="color:#6b7f89">
-                                    <strong>{{ ucfirst($item->reason) }}</strong>
+                                    <strong>{{ $item->reason === 'pending_payment' ? 'Pagamento in attesa' : ucfirst($item->reason) }}</strong>
                                     @if ($item->notes)
                                         <div style="font-size:.85rem;color:#999">{{ $item->notes }}</div>
                                     @endif
                                 </td>
                                 <td>
-                                    <span class="badge badge--{{ $item->reason === 'owner' ? 'owner' : 'maintenance' }}">
-                                        {{ $item->reason === 'owner' ? 'Proprietario' : 'Chiusa' }}
+                                    <span class="badge badge--{{ $item->reason === 'owner' ? 'owner' : ($item->reason === 'pending_payment' ? 'payment-pending' : 'maintenance') }}">
+                                        {{ $item->reason === 'owner' ? 'Proprietario' : ($item->reason === 'pending_payment' ? 'Pagamento in attesa' : 'Chiusa') }}
                                     </span>
                                 </td>
                                 <td>{{ $item->start_date->format('d/m/Y') }}</td>

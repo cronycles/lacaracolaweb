@@ -75,6 +75,8 @@
                                             } elseif (isset($ownerDepartureDays[$dateKey])) {
                                                 $dayClasses[] = 'cal-day--owner-departure';
                                             }
+                                        } elseif (isset($paymentHoldDays[$dateKey])) {
+                                            $dayClasses[] = 'cal-day--payment-pending';
                                         } elseif (isset($maintenanceDays[$dateKey]) || isset($maintenanceArrivalDays[$dateKey]) || isset($maintenanceDepartureDays[$dateKey])) {
                                             if (isset($maintenanceDays[$dateKey])) {
                                                 $dayClasses[] = 'cal-day--maintenance';
@@ -119,6 +121,7 @@
                     <span><span class="cal-legend__dot dot-booked"></span>Prenotazione</span>
                     <span><span class="cal-legend__dot dot-owner"></span>Uso proprietario</span>
                     <span><span class="cal-legend__dot dot-maintenance"></span>Chiusa</span>
+                    <span><span class="cal-legend__dot dot-payment-pending"></span>Pagamento in attesa</span>
                     <span><span class="cal-legend__dot dot-external"></span>Calendario esterno</span>
                 </div>
 
@@ -172,10 +175,12 @@
                                 $isPast   = $block->end_date->lte($todayCarbon);
                             @endphp
                             <li class="event-item{{ $isActive ? ' event-item--today' : ($isPast ? ' event-item--past' : '') }}">
-                                <div class="event-item__bar event-item__bar--{{ $block->reason }}"></div>
+                                <div class="event-item__bar event-item__bar--{{ $block->reason === 'pending_payment' ? 'payment-pending' : $block->reason }}"></div>
                                 <div style="flex:1">
                                     <div class="event-item__name">
-                                        <span class="badge badge--{{ $block->reason }}">{{ $block->reason }}</span>
+                                        <span class="badge badge--{{ $block->reason === 'pending_payment' ? 'payment-pending' : $block->reason }}">
+                                            {{ $block->reason === 'pending_payment' ? 'Pagamento in attesa' : $block->reason }}
+                                        </span>
                                     </div>
                                     <div class="event-item__dates">
                                         {{ $block->start_date->format('d/m/Y') }} → {{ $block->end_date->format('d/m/Y') }}

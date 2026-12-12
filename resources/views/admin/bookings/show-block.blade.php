@@ -1,12 +1,12 @@
 @extends('layouts.admin')
 
-@section('title', 'Blocco — ' . ucfirst($block->reason))
+@section('title', 'Blocco — ' . ($block->reason === 'pending_payment' ? 'Pagamento in attesa' : ucfirst($block->reason)))
 
 @section('content')
     <div style="max-width:680px">
         <div style="display:flex;gap:.75rem;margin-bottom:1rem;align-items:center">
             <a href="{{ route('admin.bookings.index') }}" class="btn btn--outline btn--sm">← Prenotazioni</a>
-            @if(auth()->user()->hasPermission('manage_calendar'))
+            @if($block->reason !== 'pending_payment' && auth()->user()->hasPermission('manage_calendar'))
                 <a href="{{ route('admin.bookings.edit-block', $block) }}" class="btn btn--primary btn--sm">Modifica</a>
                 <form method="POST" action="{{ route('admin.bookings.destroy-block', $block) }}"
                       onsubmit="return confirm('Eliminare questo blocco?')" style="margin-left:auto">
@@ -24,8 +24,12 @@
                     <tr>
                         <th style="width:160px">Tipo</th>
                         <td>
-                            <span class="badge badge--{{ $block->reason }}">
-                                {{ $block->reason === 'owner' ? 'Uso proprietario' : 'Chiusa' }}
+                            <span class="badge badge--{{ $block->reason === 'pending_payment' ? 'payment-pending' : $block->reason }}">
+                                {{ match ($block->reason) {
+                                    'owner' => 'Uso proprietario',
+                                    'pending_payment' => 'Pagamento in attesa',
+                                    default => 'Chiusa',
+                                } }}
                             </span>
                         </td>
                     </tr>

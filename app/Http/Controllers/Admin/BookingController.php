@@ -15,6 +15,8 @@ use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\Person;
 use App\Models\User;
+use App\Services\AvailabilityLockService;
+use App\Services\AvailabilityService;
 use App\Services\TelegramBookingMessageBuilder;
 use App\Services\TelegramService;
 use Illuminate\Http\JsonResponse;
@@ -77,24 +79,37 @@ class BookingController extends Controller
         return view('admin.bookings.form', ['booking' => new Booking, 'people' => $people]);
     }
 
-    public function store(Request $request): RedirectResponse
-    {
+    public function store(
+        Request $request,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
         $data = $this->validated($request);
         $person = Person::findOrFail($data['person_id']);
-        $person->autoSubscribeToNewsletter();
 
-        // Tax flag defaults (for users without view_accounting who don't see the
-        // checkboxes) are applied by Booking::booted()'s `creating` listener,
-        // shared by every booking-creation path.
-        $booking = Booking::create($data);
+        $booking = $availabilityLockService->synchronize(function () use ($data, $person, $availabilityService): ?Booking {
+            if (! $availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
+                return null;
+            }
 
-        // Automatically create availability block
-        AvailabilityBlock::create([
-            'start_date' => $data['checkin'],
-            'end_date' => $data['checkout'],
-            'reason' => 'booked',
-            'booking_id' => $booking->id,
-        ]);
+            $person->autoSubscribeToNewsletter();
+
+            // Tax flag defaults are applied by Booking::booted(), shared by every creation path.
+            $booking = Booking::create($data);
+
+            AvailabilityBlock::create([
+                'start_date' => $data['checkin'],
+                'end_date' => $data['checkout'],
+                'reason' => 'booked',
+                'booking_id' => $booking->id,
+            ]);
+
+            return $booking;
+        });
+
+        if ($booking === null) {
+            return back()->withInput()->withErrors(['checkin' => __('app.booking_dates_unavailable')]);
+        }
 
         return redirect()->route('admin.bookings.show', $booking)->with('success', 'Prenotazione aggiunta.');
     }
@@ -162,37 +177,63 @@ class BookingController extends Controller
         return view('admin.bookings.form', ['booking' => $prenotazioni, 'people' => $people]);
     }
 
-    public function update(Request $request, Booking $prenotazioni): RedirectResponse
-    {
+    public function update(
+        Request $request,
+        Booking $prenotazioni,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
         $data = $this->validated($request);
         $person = Person::findOrFail($data['person_id']);
-        $person->autoSubscribeToNewsletter();
-        $prenotazioni->update($data);
 
-        // Sync the linked availability block dates
-        if ($prenotazioni->availabilityBlock) {
-            $prenotazioni->availabilityBlock->update([
-                'start_date' => $data['checkin'],
-                'end_date' => $data['checkout'],
-            ]);
+        $updated = $availabilityLockService->synchronize(function () use ($data, $person, $prenotazioni, $availabilityService): bool {
+            $prenotazioni->refresh();
+
+            if (! $prenotazioni->isCanceled()
+                && ! $availabilityService->isAvailable($data['checkin'], $data['checkout'], ignoreBookingId: $prenotazioni->id)) {
+                return false;
+            }
+
+            $person->autoSubscribeToNewsletter();
+            $prenotazioni->update($data);
+
+            if ($prenotazioni->availabilityBlock) {
+                $prenotazioni->availabilityBlock->update([
+                    'start_date' => $data['checkin'],
+                    'end_date' => $data['checkout'],
+                ]);
+            }
+
+            return true;
+        });
+
+        if (! $updated) {
+            return back()->withInput()->withErrors(['checkin' => __('app.booking_dates_unavailable')]);
         }
 
         return redirect()->route('admin.bookings.index')->with('success', 'Prenotazione aggiornata.');
     }
 
-    public function destroy(Booking $prenotazioni): RedirectResponse
+    public function destroy(Booking $prenotazioni, AvailabilityLockService $availabilityLockService): RedirectResponse
     {
-        $prenotazioni->availabilityBlock?->delete();
-        $prenotazioni->delete();
+        $availabilityLockService->synchronize(function () use ($prenotazioni): void {
+            $prenotazioni->refresh();
+            $prenotazioni->availabilityBlock?->delete();
+            $prenotazioni->delete();
+        });
 
         return redirect()->route('admin.bookings.index')->with('success', 'Prenotazione eliminata.');
     }
 
-    public function cancel(Booking $prenotazioni): RedirectResponse
+    public function cancel(Booking $prenotazioni, AvailabilityLockService $availabilityLockService): RedirectResponse
     {
-        if (! $prenotazioni->isCanceled()) {
-            $prenotazioni->update(['canceled_at' => now()]);
-        }
+        $availabilityLockService->synchronize(function () use ($prenotazioni): void {
+            $prenotazioni->refresh();
+
+            if (! $prenotazioni->isCanceled()) {
+                $prenotazioni->update(['canceled_at' => now()]);
+            }
+        });
 
         return redirect()->back()->with('success', 'Prenotazione segnata come cancellata. Giorni liberati.');
     }
@@ -302,30 +343,34 @@ class BookingController extends Controller
         return response()->json(['sent' => true]);
     }
 
-    public function restore(Booking $prenotazioni): RedirectResponse
-    {
-        if ($prenotazioni->isCanceled()) {
-            $hasBookingConflict = Booking::query()
-                ->whereKeyNot($prenotazioni->id)
-                ->whereNull('canceled_at')
-                ->whereDate('checkin', '<', $prenotazioni->checkout)
-                ->whereDate('checkout', '>', $prenotazioni->checkin)
-                ->exists();
+    public function restore(
+        Booking $prenotazioni,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
+        $restored = $availabilityLockService->synchronize(function () use ($prenotazioni, $availabilityService): bool {
+            $prenotazioni->refresh();
 
-            $hasManualBlockConflict = AvailabilityBlock::query()
-                ->whereNull('booking_id')
-                ->whereDate('start_date', '<', $prenotazioni->checkout)
-                ->whereDate('end_date', '>=', $prenotazioni->checkin)
-                ->exists();
+            if (! $prenotazioni->isCanceled()) {
+                return true;
+            }
 
-            if ($hasBookingConflict || $hasManualBlockConflict) {
-                return redirect()->back()->with('error', 'Ripristino non possibile: il periodo risulta già occupato.');
+            if (! $availabilityService->isAvailable(
+                $prenotazioni->checkin->toDateString(),
+                $prenotazioni->checkout->toDateString(),
+                ignoreBookingId: $prenotazioni->id,
+            )) {
+                return false;
             }
 
             $prenotazioni->update(['canceled_at' => null]);
-        }
 
-        return redirect()->back()->with('success', 'Cancellazione rimossa. Prenotazione di nuovo attiva.');
+            return true;
+        });
+
+        return $restored
+            ? redirect()->back()->with('success', 'Cancellazione rimossa. Prenotazione di nuovo attiva.')
+            : redirect()->back()->with('error', 'Ripristino non possibile: il periodo risulta già occupato.');
     }
 
     // Personal blocks management (owner/maintenance)
@@ -336,20 +381,45 @@ class BookingController extends Controller
 
     public function editBlock(AvailabilityBlock $block): View
     {
+        abort_if($block->reason === 'pending_payment', 403);
+
         return view('admin.bookings.form-block', compact('block'));
     }
 
-    public function updateBlock(Request $request, AvailabilityBlock $block): RedirectResponse
-    {
+    public function updateBlock(
+        Request $request,
+        AvailabilityBlock $block,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
         $data = $this->validatedBlock($request);
-        $block->update($data);
+        $updated = $availabilityLockService->synchronize(function () use ($data, $block, $availabilityService): bool {
+            $block->refresh();
+            abort_if($block->reason === 'pending_payment', 403);
+
+            if (! $availabilityService->isAvailableForManualBlock($data['start_date'], $data['end_date'], $block->id)) {
+                return false;
+            }
+
+            $block->update($data);
+
+            return true;
+        });
+
+        if (! $updated) {
+            return back()->withInput()->withErrors(['start_date' => __('app.booking_dates_unavailable')]);
+        }
 
         return redirect()->route('admin.bookings.index')->with('success', 'Blocco aggiornato.');
     }
 
-    public function destroyBlock(AvailabilityBlock $block): RedirectResponse
+    public function destroyBlock(AvailabilityBlock $block, AvailabilityLockService $availabilityLockService): RedirectResponse
     {
-        $block->delete();
+        $availabilityLockService->synchronize(function () use ($block): void {
+            $block->refresh();
+            abort_if($block->reason === 'pending_payment', 403);
+            $block->delete();
+        });
 
         return redirect()->route('admin.bookings.index')->with('success', 'Blocco rimosso.');
     }

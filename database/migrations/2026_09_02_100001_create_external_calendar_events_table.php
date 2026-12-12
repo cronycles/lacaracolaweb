@@ -24,7 +24,7 @@ return new class extends Migration
             $table->date('end_date');
             $table->timestamps();
 
-            $table->unique(['external_calendar_provider_id', 'external_uid']);
+            $table->unique(['external_calendar_provider_id', 'external_uid'], 'ext_cal_events_provider_uid_uq');
             $table->index(['start_date', 'end_date']);
         });
     }

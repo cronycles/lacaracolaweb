@@ -40,4 +40,11 @@ return [
         'api_url' => env('TELEGRAM_API_URL', 'https://api.telegram.org/bot'),
     ],
 
+    'stripe' => [
+        'key' => env('STRIPE_KEY'),
+        'secret' => env('STRIPE_SECRET'),
+        'webhook_secret' => env('STRIPE_WEBHOOK_SECRET'),
+        'mode' => env('STRIPE_MODE', 'test'),
+    ],
+
 ];

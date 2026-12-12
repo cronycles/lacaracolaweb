@@ -8,9 +8,9 @@ Data model for La Caracola (single-property rental management).
 
 ## Quick map
 
-- Availability: `bookings` + `availability_blocks` + eligible `external_calendar_events`
+- Availability: `bookings` + `availability_blocks` + eligible `external_calendar_events` + serialized `property_availability_locks`
 - Pricing: `pricing_rules` + `stay_discount_rules`
-- Runtime DB settings: only `booking_mode`, `booking_external_url`
+- Runtime DB settings: booking mode, editable pricing values, and non-secret Stripe payment policy
 - Config source of truth: `config/apartment.php`
 - Newsletter: `newsletter_templates` + immutable `newsletter_campaigns` snapshots + per-recipient `newsletter_deliveries` + `newsletter_suppressions`
 
@@ -281,7 +281,7 @@ Explicit date ranges when the apartment is unavailable (booked, maintenance, or 
 | `id`         | BIGINT PK   | Auto-increment                               |
 | `start_date` | DATE        | Block start date (inclusive)                 |
 | `end_date`   | DATE        | Block end date (exclusive)                   |
-| `reason`     | VARCHAR(30) | booked, owner, maintenance                   |
+| `reason`     | VARCHAR(30) | `booked`, `owner`, `maintenance`, `pending`, `pending_payment` |
 | `booking_id` | BIGINT FK   | References `bookings.id` (nullable, CASCADE) |
 | `booking_request_id` | BIGINT FK | References `booking_requests.id` (nullable, CASCADE; unique) |
 | `notes`      | TEXT        | Reason details (nullable)                    |
@@ -293,9 +293,10 @@ Explicit date ranges when the apartment is unavailable (booked, maintenance, or 
 - Blocks created automatically when bookings are made or imported
 - Manual blocks (reason: owner) are created by admin directly
 - Indexed on `(start_date, end_date)` for range queries
-- `booking_id` is nullable: blocks with `booking_id IS NULL` are either manual owner blocks or pending request blocks
+- `booking_id` is nullable: blocks with `booking_id IS NULL` are manual blocks, pending request blocks, or direct-payment holds
 - `booking_request_id` links a temporary `pending` block to the public request that created it; it is cleared when the request is confirmed and the block is linked to the resulting booking
 - Pending request blocks use check-in inclusive / check-out exclusive semantics, matching bookings. They are deleted when the request is declined or permanently deleted.
+- Direct-payment holds use reason `pending_payment`, link back from `payment_offers.availability_block_id`, and use check-in inclusive / checkout exclusive dates. They appear in the public date picker, admin calendar, iCalendar export, and Google push; only the payment lifecycle releases them, after safe cancellation or confirmed unpaid expiry. Manual-block routes cannot edit or delete them.
 - When a booking is hard-deleted, its associated block is also deleted (CASCADE)
 - When a booking is marked canceled (`canceled_at != null`), the block is NOT deleted, but availability queries exclude the canceled booking's dates
 
@@ -341,6 +342,40 @@ Current normalized blocks imported from one provider. No guest, summary, descrip
 Unique key: `(external_calendar_provider_id, external_uid)`. Availability index: `(start_date, end_date)`.
 
 Provider events are replaced only after an entire feed validates. Failed feeds preserve the previous rows; a valid empty feed clears them.
+
+---
+
+### Booking payment records
+
+These additive tables preserve the existing booking/accounting records and keep the provider-specific attempt history separate from a booking. Monetary payment values are stored as integer cents; payment records survive physical deletion of a linked booking or request.
+
+#### `payment_offers`
+
+One offer per approved-request or direct-booking flow. Stores the flow/state, hashed public token, booking/request/block links, stay dates, authorized amount/currency, locale, guest snapshot, integer-cent `price_snapshot`, exact localized terms snapshot/hash, policy snapshot, and consent evidence. `indicative_deadline_at` and `hold_expires_at` are separate: the indicative deadline is not an expiry or cancellation time; only a direct checkout hold uses `hold_expires_at`. Direct offers and their `pending_payment` availability blocks are created together under the property availability lock.
+
+#### `payment_attempts`
+
+Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
+
+#### `payment_event_inbox`
+
+Durable provider notification inbox, unique by `(provider, provider_event_id)`. Stores event type, account/mode, normalized payload, processing state/attempt count, receive/provider timestamps, and processing error. It does not store raw webhook bodies.
+
+#### `payment_notification_outbox`
+
+Retryable email/Telegram notifications with a unique idempotency key, channel/type, recipient/payload, delivery state/attempt count, and optional offer/attempt/booking links. Linked financial and notification history is retained when a booking is removed.
+
+#### `payment_refunds` and `payment_disputes`
+
+Provider refund/dispute history belongs to a payment attempt and is deduplicated by provider object ID. Amount, currency, status, timestamps, and provider snapshot remain separate from the booking's gross receipt.
+
+#### `payment_conflicts`
+
+Deduplicated external-calendar conflicts retain a stable conflict key, external event/date snapshot, related offer/attempt/booking, resolution state/note, and optional resolving user. Removing a linked calendar or booking does not erase the conflict record.
+
+#### `property_availability_locks`
+
+Contains the seeded `primary` property row used to serialize local availability checks and writes inside a database transaction. MySQL row locking is required for concurrent production requests; SQLite tests alone do not prove this behavior.
 
 ---
 
@@ -418,16 +453,24 @@ Key-value store for dynamic runtime configuration. Persists admin-level preferen
 | `key`   | VARCHAR(255) PK | Setting name (e.g., 'booking_mode')               |
 | `value` | TEXT            | Setting value (stored as string; parse as needed) |
 
-**Currently stored keys:**
+**Currently stored keys include:**
 
 - `booking_mode` (values: 'form' or 'external') — whether public booking request uses internal form or external link
 - `booking_external_url` (values: URL string) — external booking platform URL when `booking_mode = 'external'`
+- `stripe_enabled` — explicit activation flag; defaults to false
+- `stripe_approved_payment_period_hours` — indicative approved-offer period, default 48 hours; never auto-cancels a booking
+- `stripe_direct_hold_minutes` — direct checkout hold, default 30 minutes
+- `stripe_processing_alert_minutes` — stale processing alert threshold, default 60 minutes
+- `stripe_free_cancellation_days` — cancellation policy snapshot default, 14 days
+- `pricing_*` keys for editable pricing/tax/portal settings, as listed in the backend documentation
 
 **Notes:**
 
 - No timestamps (`created_at`, `updated_at`)
 - Queries use `Setting::get(key, default)`
-- **Not used** for `min_nights`, `cleaning_fee`, `hide_price_from` — those remain in `config/apartment.php`
+- Payment-policy values are authorized, bounded, and edited through `PUT /admin/impostazioni/pagamenti` under `manage_settings`; defaults live in `config/apartment.php`.
+- Stripe credentials and provider mode (`STRIPE_KEY`, `STRIPE_SECRET`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_MODE`) are environment-only and are never stored in `settings`.
+- **Not used** for stable apartment settings such as `max_nights` and `hide_price_from` — those remain in `config/apartment.php`.
 - Updated from `/admin/impostazioni`
 
 **Relations:**
@@ -640,6 +683,12 @@ bookings (1) ──→ (N) financial_attachments (polymorphic)
 pricing_rules: standalone (recurring annual rules)
 stay_discount_rules: standalone (tiered discount rules)
 settings: standalone (key-value configuration)
+payment_offers (1) ──→ (N) payment_attempts
+payment_attempts (1) ──→ (N) payment_event_inbox
+payment_attempts (1) ──→ (N) payment_refunds / payment_disputes
+payment_offers / payment_attempts / bookings (optional) ──→ (N) payment_notification_outbox
+payment_offers / payment_attempts / bookings / external_calendar_events (optional) ──→ (N) payment_conflicts
+property_availability_locks: seeded singleton serialization row
 interhome_pdf_import_logs: standalone (audit log)
 countries: standalone lookup (seeded from stati.csv)
 municipalities: standalone lookup (seeded from comuni.csv)
@@ -667,5 +716,5 @@ guest_types: standalone lookup (seeded from tipo_alloggiato.csv)
 
 5. **Config vs settings precedence:**
     - `config/apartment.php` is the source of truth for booking defaults (`min_nights`, `cleaning_fee`, `hide_price_from`).
-    - `settings` persists only `booking_mode` and `booking_external_url`.
+    - `settings` persists editable operational preferences, pricing values, and non-secret payment policy; provider credentials remain environment-only.
     - iCalendar token, timezone, timeout, and fixed provider list are stable values in `config/apartment.php`; provider URLs, enabled state, and sync status are operational DB data.

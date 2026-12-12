@@ -25,10 +25,9 @@ alwaysApply: true
 
 # Config vs DB (source of truth)
 - `config/apartment.php` is the primary source for stable data and booking defaults.
-- `settings` table is used only for:
-  - `booking_mode`
-  - `booking_external_url`
-- Do not store values like `min_nights`, `cleaning_fee`, `hide_price_from` in `settings`.
+- `settings` stores the selected booking mode and URL, editable pricing/tax settings, and non-secret Stripe payment policy values.
+- Stable booking defaults remain in `config/apartment.php`; editable pricing values use it as their fallback. Keep `max_nights` and `hide_price_from` config-only.
+- Stripe API credentials, webhook signing secret, and test/live mode are environment-only; never persist or render secret values.
 
 # Stable content in config
 - Branding, apartment data, amenities, house rules, short-term lease agreement terms, useful places.
@@ -38,6 +37,7 @@ alwaysApply: true
 # Operational data in DB
 - People, bookings, availability blocks.
 - Pricing rules, stay discount rules.
+- Stripe payment offers/attempts, event inbox, notification outbox, refunds, disputes, conflicts, and availability-lock row.
 - Newsletter subscriptions.
 - Interhome PDF import logs.
 

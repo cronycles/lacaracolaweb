@@ -41,6 +41,26 @@ class ExternalCalendarAvailabilityTest extends TestCase
         Mail::assertNothingSent();
     }
 
+    public function test_first_public_request_blocks_a_later_overlapping_submission(): void
+    {
+        Mail::fake();
+        [$checkin, $checkout] = $this->stayDates();
+
+        $this->postJson(route('it.booking.request'), $this->requestPayload($checkin, $checkout))
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $overlappingCheckin = now()->parse($checkin)->addDay()->toDateString();
+        $overlappingCheckout = now()->parse($checkout)->addDay()->toDateString();
+
+        $this->postJson(route('it.booking.request'), $this->requestPayload($overlappingCheckin, $overlappingCheckout))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('checkin');
+
+        $this->assertDatabaseCount('booking_requests', 1);
+        $this->assertDatabaseCount('availability_blocks', 1);
+    }
+
     public function test_external_event_checkout_day_is_available(): void
     {
         [$checkin, $checkout] = $this->stayDates();

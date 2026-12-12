@@ -30,7 +30,9 @@ alwaysApply: true
     - active bookings (not canceled),
   - manual blocks,
   - pending availability requests (check-in inclusive, check-out exclusive),
+  - direct Stripe checkout holds (check-in inclusive, check-out exclusive),
   - enabled external calendars that have completed at least one successful sync.
+- Direct checkout holds are visibly marked as awaiting payment in the admin calendar and block public selection until the payment lifecycle safely releases them. They are exported as opaque unavailable dates to iCalendar and Google Calendar; expired/released holds are removed from the next Google push without changing unrelated bookings.
 - External calendar blocks use check-in/start inclusive and checkout/end exclusive dates; a same-day timed external event blocks that single day. The server repeats this check immediately before creating an availability request to prevent a double booking after the calendar has loaded.
 - Public price estimate (linear amortisation model):
     - uses recurring month/day pricing rules to sum nightly rates,
@@ -179,7 +181,7 @@ repeats the stay contact, house address with map links, cancellation deadline, a
 - People/guest management and stay history consultation.
 - Newsletter subscribers listing and campaign management: reusable bilingual block templates, preview/test-send, filtered recipient selection, manual addresses, per-recipient queued delivery history, signed unsubscribe, and admin reactivation. Campaigns use one shared subject and do not BCC the full recipient list.
 - Manual Interhome PDF import with booking/block creation.
-- Admin settings persisted in DB: only `booking_mode` and `booking_external_url`.
+- Admin settings persist the booking mode and external URL, editable pricing/tax values, and non-secret Stripe policy (explicitly disabled by default). Stripe credentials remain environment-only; the indicative approved-payment period never auto-cancels a booking.
 - Admin password change available in private area.
 - Tax declaration page (`/admin/dichiarazione-redditi`):
     - Accessible with `view_accounting` permission.

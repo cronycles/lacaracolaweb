@@ -2,16 +2,16 @@
 
 ## 1. Foundations and configurable policy
 
-- [ ] 1.1 Add the official Stripe PHP SDK and environment-only configuration for keys, webhook secret and mode; verify dependency installation, configuration caching, and absence of secrets in repository files or rendered output.
-- [ ] 1.2 Add backward-compatible migrations for offer/attempt history, event inbox, notification outbox, refunds/conflicts, policy snapshots and a property availability lock; verify migrations and rollback on a clean database and unchanged existing booking records.
-- [ ] 1.3 Add default-off activation, authorized settings and validated limits for an indicative 48-hour approved payment period, 30-minute direct hold, one-hour processing alert and 14-day cancellation window; verify access control, snapshots and that the indicative period never cancels a booking.
-- [ ] 1.4 Update `docs/specific-data-model.md`, `docs/specific-tech-backend-doc.mdc`, and contradictory settings guidance to describe the actual records, secrets boundary and configurable policy; verify the documentation matches migrations and permission checks.
+- [x] 1.1 Add the official Stripe PHP SDK and environment-only configuration for keys, webhook secret and mode; verify dependency installation, configuration caching, and absence of secrets in repository files or rendered output.
+- [x] 1.2 Add backward-compatible migrations for offer/attempt history, event inbox, notification outbox, refunds/conflicts, policy snapshots and a property availability lock; verify migrations and rollback on a clean database and unchanged existing booking records.
+- [x] 1.3 Add default-off activation, authorized settings and validated limits for an indicative 48-hour approved payment period, 30-minute direct hold, one-hour processing alert and 14-day cancellation window; verify access control, snapshots and that the indicative period never cancels a booking.
+- [x] 1.4 Update `docs/specific-data-model.md`, `docs/specific-tech-backend-doc.mdc`, and contradictory settings guidance to describe the actual records, secrets boundary and configurable policy; verify the documentation matches migrations and permission checks.
 
 ## 2. Availability and payment lifecycle
 
-- [ ] 2.1 Implement atomic shared availability locking and half-open interval checks for direct checkout, public requests and local booking creation/changes; verify overlapping concurrent requests with MySQL and existing availability/calendar regression tests.
-- [ ] 2.2 Implement offer, attempt and hold transitions with server-side price/consent snapshots, own-hold exclusion and idempotent guest matching/conversion; verify state transitions, cancellation, duplicate conversion, unavailable prices and concurrent submissions.
-- [ ] 2.3 Integrate pending and expired payment holds with public/admin calendars, iCal export and Google push; verify each calendar's blocking and release behavior without changing unrelated bookings.
+- [x] 2.1 Implement atomic shared availability locking and half-open interval checks for direct checkout, public requests and local booking creation/changes; verify overlapping concurrent requests with MySQL and existing availability/calendar regression tests.
+- [x] 2.2 Implement offer, attempt and hold transitions with server-side price/consent snapshots, own-hold exclusion and idempotent guest matching/conversion; verify state transitions, cancellation, duplicate conversion, unavailable prices and concurrent submissions.
+- [x] 2.3 Integrate pending and expired payment holds with public/admin calendars, iCal export and Google push; verify each calendar's blocking and release behavior without changing unrelated bookings.
 - [ ] 2.4 Define an application-owned payment gateway contract and normalized event/status types, then implement the Stripe adapter and embedded checkout; verify both flows with a fake adapter and contract tests, secure links, correct amounts, retries and Stripe session recreation.
 - [ ] 2.5 Document availability locking, payment states, calendar exports and checkout endpoints in the backend/data-model docs; verify every state has a documented release or intervention path.
 

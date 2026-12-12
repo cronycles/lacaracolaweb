@@ -86,6 +86,87 @@
             </form>
         </div>
 
+        {{-- Stripe payment policy card --}}
+        <div class="a-card" style="margin-top:1.5rem">
+            <div class="a-card__title">Pagamenti Stripe</div>
+
+            <p style="font-size:.875rem;color:#6b7f89;margin-bottom:1rem">
+                I pagamenti sono disattivati per impostazione predefinita. Le chiavi Stripe non vengono salvate né mostrate qui:
+                configurale nell'ambiente del server.
+            </p>
+
+            <p style="font-size:.85rem;margin-bottom:1rem" role="status">
+                Configurazione base:
+                <strong>{{ $stripeCredentialsReady ? 'chiavi e HTTPS presenti' : 'non pronta: verifica chiavi, webhook e HTTPS' }}</strong>
+            </p>
+
+            <form method="POST" action="{{ route('admin.settings.payments.update') }}">
+                @csrf
+                @method('PUT')
+
+                <label style="display:flex;align-items:flex-start;gap:.65rem;margin-bottom:1rem">
+                    <input type="hidden" name="stripe_enabled" value="0">
+                    <input type="checkbox" name="stripe_enabled" value="1"
+                           {{ (bool) old('stripe_enabled', $paymentSettings['enabled']) ? 'checked' : '' }}>
+                    <span>
+                        <strong>Abilita pagamenti Stripe</strong>
+                        <span style="display:block;font-size:.8rem;color:#6b7f89">
+                            L'attivazione è esplicita e richiede credenziali coerenti e URL HTTPS.
+                        </span>
+                    </span>
+                </label>
+                @error('stripe_enabled')
+                    <div class="form-error" style="margin-bottom:.75rem">{{ $message }}</div>
+                @enderror
+
+                <div class="form-group">
+                    <label class="form-label" for="stripe_approved_payment_period_hours">Periodo indicativo di pagamento (ore)</label>
+                    <input type="number" id="stripe_approved_payment_period_hours" name="stripe_approved_payment_period_hours"
+                           class="form-input" min="1" max="720" step="1"
+                           value="{{ old('stripe_approved_payment_period_hours', $paymentSettings['approved_payment_period_hours']) }}">
+                    @error('stripe_approved_payment_period_hours')
+                        <div class="form-error">{{ $message }}</div>
+                    @enderror
+                    <div style="font-size:.78rem;color:#6b7f89;margin-top:.35rem">
+                        È solo un'indicazione: il link e il blocco restano validi finché il proprietario non interviene.
+                        Non annulla automaticamente la prenotazione.
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="stripe_direct_hold_minutes">Blocco temporaneo per checkout diretto (minuti)</label>
+                    <input type="number" id="stripe_direct_hold_minutes" name="stripe_direct_hold_minutes"
+                           class="form-input" min="30" max="1440" step="1"
+                           value="{{ old('stripe_direct_hold_minutes', $paymentSettings['direct_hold_minutes']) }}">
+                    @error('stripe_direct_hold_minutes')
+                        <div class="form-error">{{ $message }}</div>
+                    @enderror
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="stripe_processing_alert_minutes">Avviso pagamento in elaborazione dopo (minuti)</label>
+                    <input type="number" id="stripe_processing_alert_minutes" name="stripe_processing_alert_minutes"
+                           class="form-input" min="1" max="1440" step="1"
+                           value="{{ old('stripe_processing_alert_minutes', $paymentSettings['processing_alert_minutes']) }}">
+                    @error('stripe_processing_alert_minutes')
+                        <div class="form-error">{{ $message }}</div>
+                    @enderror
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="stripe_free_cancellation_days">Giorni di cancellazione gratuita</label>
+                    <input type="number" id="stripe_free_cancellation_days" name="stripe_free_cancellation_days"
+                           class="form-input" min="0" max="365" step="1"
+                           value="{{ old('stripe_free_cancellation_days', $paymentSettings['free_cancellation_days']) }}">
+                    @error('stripe_free_cancellation_days')
+                        <div class="form-error">{{ $message }}</div>
+                    @enderror
+                </div>
+
+                <button type="submit" class="btn btn--primary">Salva impostazioni pagamenti</button>
+            </form>
+        </div>
+
         {{-- Fiscalità e prezzi card --}}
         <div class="a-card" style="margin-top:1.5rem">
             <div class="a-card__title">Fiscalità e prezzi</div>

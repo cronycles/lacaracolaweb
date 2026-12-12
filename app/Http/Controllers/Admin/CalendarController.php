@@ -8,6 +8,8 @@ use App\Http\Controllers\Controller;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\ExternalCalendarEvent;
+use App\Services\AvailabilityLockService;
+use App\Services\AvailabilityService;
 use Carbon\Carbon;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -76,10 +78,22 @@ class CalendarController extends Controller
         $maintenanceDays = [];
         $maintenanceArrivalDays = [];
         $maintenanceDepartureDays = [];
+        $paymentHoldDays = [];
         foreach ($blocks as $blockItem) {
             $blockStart = Carbon::parse($blockItem->start_date)->startOfDay();
             $blockEnd = Carbon::parse($blockItem->end_date)->startOfDay();
             $blockType = $blockItem->type ?? $blockItem->reason;
+
+            if ($blockType === 'pending_payment') {
+                $cursor = $blockStart->copy();
+
+                while ($cursor->lt($blockEnd)) {
+                    $paymentHoldDays[$cursor->format('Y-m-d')] = true;
+                    $cursor->addDay();
+                }
+
+                continue;
+            }
 
             if ($blockType === 'owner') {
                 if ($blockStart->equalTo($blockEnd)) {
@@ -161,6 +175,7 @@ class CalendarController extends Controller
             'maintenanceDays' => $maintenanceDays,
             'maintenanceArrivalDays' => $maintenanceArrivalDays,
             'maintenanceDepartureDays' => $maintenanceDepartureDays,
+            'paymentHoldDays' => $paymentHoldDays,
             'externalDays' => $externalDays,
             'windowCenterMonth' => $centerMonth->format('Y-m'),
             'previousWindowMonth' => $centerMonth->copy()->subMonth()->format('Y-m'),
@@ -174,8 +189,11 @@ class CalendarController extends Controller
         ]);
     }
 
-    public function storeBlock(Request $request): RedirectResponse
-    {
+    public function storeBlock(
+        Request $request,
+        AvailabilityService $availabilityService,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
         $data = $request->validate([
             'start_date' => ['required', 'date'],
             'end_date' => ['required', 'date', 'after_or_equal:start_date'],
@@ -183,7 +201,19 @@ class CalendarController extends Controller
             'notes' => ['nullable', 'string', 'max:255'],
         ]);
 
-        AvailabilityBlock::create($data);
+        $created = $availabilityLockService->synchronize(function () use ($data, $availabilityService): bool {
+            if (! $availabilityService->isAvailableForManualBlock($data['start_date'], $data['end_date'])) {
+                return false;
+            }
+
+            AvailabilityBlock::create($data);
+
+            return true;
+        });
+
+        if (! $created) {
+            return back()->withInput()->withErrors(['start_date' => __('app.booking_dates_unavailable')]);
+        }
 
         $month = $this->normalizeMonthQuery($request->query('month', $request->input('month')));
 
@@ -192,11 +222,18 @@ class CalendarController extends Controller
             ->with('success', 'Blocco aggiunto.');
     }
 
-    public function destroyBlock(Request $request, AvailabilityBlock $block): RedirectResponse
-    {
-        // Only manual blocks can be deleted here (booking-linked blocks go via bookings)
-        abort_if($block->booking_id !== null, 403);
-        $block->delete();
+    public function destroyBlock(
+        Request $request,
+        AvailabilityBlock $block,
+        AvailabilityLockService $availabilityLockService,
+    ): RedirectResponse {
+        $availabilityLockService->synchronize(function () use ($block): void {
+            $block->refresh();
+            // Only manual blocks can be deleted here (booking-linked blocks go via bookings).
+            abort_if($block->booking_id !== null, 403);
+            abort_if($block->reason === 'pending_payment', 403);
+            $block->delete();
+        });
 
         $month = $this->normalizeMonthQuery($request->query('month', $request->input('month')));
 

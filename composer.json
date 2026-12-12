@@ -12,6 +12,7 @@
         "laravel/tinker": "^3.0",
         "sabre/vobject": "^4.5",
         "smalot/pdfparser": "^2.12",
+        "stripe/stripe-php": "^23.1",
         "symfony/html-sanitizer": "^8.1"
     },
     "require-dev": {

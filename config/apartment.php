@@ -159,6 +159,15 @@ return [
         'free_cancellation_days' => 14,
     ],
 
+    // --- Stripe booking payment policy defaults (overridden by admin settings) ---
+    'payment_policy' => [
+        'enabled' => false,
+        'approved_payment_period_hours' => 48,
+        'direct_hold_minutes' => 30,
+        'processing_alert_minutes' => 60,
+        'free_cancellation_days' => 14,
+    ],
+
     // --- Online check-in (guest self-service document data entry) ---
     'checkin' => [
         // Days before check-in the reminder email is sent if check-in is still incomplete.
