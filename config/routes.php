@@ -22,6 +22,7 @@ return [
             'useful_places' => 'posti-utili',
             'availability' => 'prenota',
             'thanks' => 'prenota/grazie',
+            'payment' => 'pagamento',
             'contact' => 'contattaci',
         ],
         'en' => [
@@ -35,6 +36,7 @@ return [
             'useful_places' => 'useful-places',
             'availability' => 'book',
             'thanks' => 'book/thank-you',
+            'payment' => 'payment',
             'contact' => 'contact',
         ],
         'fr' => [
@@ -48,6 +50,7 @@ return [
             'useful_places' => 'lieux-utiles',
             'availability' => 'reserver',
             'thanks' => 'reserver/merci',
+            'payment' => 'paiement',
             'contact' => 'contactez-nous',
         ],
         'de' => [
@@ -61,6 +64,7 @@ return [
             'useful_places' => 'nutzliche-orte',
             'availability' => 'buchen',
             'thanks' => 'buchen/danke',
+            'payment' => 'zahlung',
             'contact' => 'kontakt',
         ],
     ],

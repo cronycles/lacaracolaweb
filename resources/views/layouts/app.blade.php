@@ -4,8 +4,9 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    @php($isPrivatePaymentPage = request()->routeIs('*.payment.show'))
 
-    @if (app()->environment('production') && config('analytics.gtm.container_id'))
+    @if (! $isPrivatePaymentPage && app()->environment('production') && config('analytics.gtm.container_id'))
         @php($gtmContainerId = config('analytics.gtm.container_id'))
         <!-- Google Tag Manager -->
         <script>
@@ -21,24 +22,26 @@
     {{-- SEO: title and description per page, with locale-specific fallback --}}
     <title>@yield('title', config('apartment.seo.' . app()->getLocale() . '.title', config('apartment.seo.it.title')))</title>
     <meta name="description" content="@yield('description', config('apartment.seo.' . app()->getLocale() . '.description', config('apartment.seo.it.description')))">
-    <link rel="canonical" href="{{ url()->current() }}">
+    @unless ($isPrivatePaymentPage)
+        <link rel="canonical" href="{{ url()->current() }}">
 
-    {{-- Open Graph --}}
-    <meta property="og:type"        content="website">
-    <meta property="og:url"         content="{{ url()->current() }}">
-    <meta property="og:title"       content="@yield('title', config('apartment.seo.' . app()->getLocale() . '.title'))">
-    <meta property="og:description" content="@yield('description', config('apartment.seo.' . app()->getLocale() . '.description'))">
-    <meta property="og:image"       content="@yield('og_image', asset(config('apartment.images.og')))">
-    <meta property="og:locale"      content="{{ str_replace('-', '_', app()->getLocale()) }}">
+        {{-- Open Graph --}}
+        <meta property="og:type"        content="website">
+        <meta property="og:url"         content="{{ url()->current() }}">
+        <meta property="og:title"       content="@yield('title', config('apartment.seo.' . app()->getLocale() . '.title'))">
+        <meta property="og:description" content="@yield('description', config('apartment.seo.' . app()->getLocale() . '.description'))">
+        <meta property="og:image"       content="@yield('og_image', asset(config('apartment.images.og')))">
+        <meta property="og:locale"      content="{{ str_replace('-', '_', app()->getLocale()) }}">
 
-    {{-- hreflang alternate links for equivalent multilingual pages --}}
-    @php($hreflangAlternates = \App\Support\RouteHelper::alternates())
-    @foreach ($hreflangAlternates as $loc => $href)
-        <link rel="alternate" hreflang="{{ $loc }}" href="{{ $href }}">
-    @endforeach
-    @if (isset($hreflangAlternates['it']))
-        <link rel="alternate" hreflang="x-default" href="{{ $hreflangAlternates['it'] }}">
-    @endif
+        {{-- hreflang alternate links for equivalent multilingual pages --}}
+        @php($hreflangAlternates = \App\Support\RouteHelper::alternates())
+        @foreach ($hreflangAlternates as $loc => $href)
+            <link rel="alternate" hreflang="{{ $loc }}" href="{{ $href }}">
+        @endforeach
+        @if (isset($hreflangAlternates['it']))
+            <link rel="alternate" hreflang="x-default" href="{{ $hreflangAlternates['it'] }}">
+        @endif
+    @endunless
 
     {{-- Schema.org JSON-LD for local SEO --}}
     @stack('schema')
@@ -53,7 +56,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:wght@400;600;700&display=swap" rel="stylesheet">
 
-    @if (app()->environment('production') && config('analytics.ga4.measurement_id'))
+    @if (! $isPrivatePaymentPage && app()->environment('production') && config('analytics.ga4.measurement_id'))
         @php($ga4MeasurementId = config('analytics.ga4.measurement_id'))
         <!-- Google tag (gtag.js) -->
         <script async src="https://www.googletagmanager.com/gtag/js?id={{ $ga4MeasurementId }}"></script>
@@ -74,7 +77,7 @@
 </head>
 <body>
 
-    @if (app()->environment('production') && config('analytics.gtm.container_id'))
+    @if (! $isPrivatePaymentPage && app()->environment('production') && config('analytics.gtm.container_id'))
         <!-- Google Tag Manager (noscript) -->
         <noscript><iframe src="https://www.googletagmanager.com/ns.html?id={{ $gtmContainerId }}"
         height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>

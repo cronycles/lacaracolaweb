@@ -3,7 +3,9 @@
 namespace App\Providers;
 
 use App\Contracts\GuestReportingDriverInterface;
+use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Services\GuestReporting\GuestReportingManager;
+use App\Services\Payments\StripePaymentGateway;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\ServiceProvider;
 
@@ -17,6 +19,10 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(
             GuestReportingDriverInterface::class,
             GuestReportingManager::class,
+        );
+        $this->app->singleton(
+            PaymentGatewayInterface::class,
+            fn (): StripePaymentGateway => new StripePaymentGateway,
         );
     }
 

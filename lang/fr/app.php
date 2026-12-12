@@ -406,4 +406,19 @@ return [
     'admin_password_error_mismatch' => 'Les deux mots de passe ne correspondent pas.',
     'admin_password_requirements' => 'Le nouveau mot de passe doit être différent du précédent et contenir au moins 8 caractères.',
 
+    'payment_checkout_title' => 'Paiement sécurisé',
+    'payment_checkout_intro' => 'Réglez le séjour aux dates indiquées. La réservation ne sera confirmée qu’après vérification du paiement.',
+    'payment_checkout_checkin' => 'Arrivée',
+    'payment_checkout_checkout' => 'Départ',
+    'payment_checkout_total' => 'Total du séjour',
+    'payment_checkout_parking' => 'Parking : :price, à régler sur place.',
+    'payment_checkout_security' => 'Le paiement est traité de manière sécurisée par Stripe. Nous ne recevons ni ne stockons les données de carte.',
+    'payment_checkout_loading' => 'Préparation du paiement sécurisé…',
+    'payment_checkout_retry' => 'Réessayer',
+    'payment_checkout_pending' => 'Le paiement est en cours de vérification. Ne payez pas à nouveau ; la confirmation apparaîtra après vérification.',
+    'payment_checkout_paid' => 'Paiement reçu et réservation confirmée.',
+    'payment_checkout_unavailable' => 'Cette offre de paiement n’est plus disponible. Contactez le propriétaire pour obtenir de l’aide.',
+    'payment_checkout_error' => 'Le paiement n’a pas pu être ouvert. Réessayez ; les tentatives sont gérées de manière sécurisée.',
+    'payment_checkout_javascript_required' => 'JavaScript doit être activé pour payer.',
+
 ];

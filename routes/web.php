@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Admin\LoginController;
+use App\Http\Controllers\Admin\NewsletterController;
 use App\Http\Controllers\LocaleController;
 use App\Http\Controllers\Public\ApartmentController;
 use App\Http\Controllers\Public\BookingController;
@@ -10,12 +11,12 @@ use App\Http\Controllers\Public\ExperiencesController;
 use App\Http\Controllers\Public\HomeController;
 use App\Http\Controllers\Public\LegacyRedirectController;
 use App\Http\Controllers\Public\MapController;
+use App\Http\Controllers\Public\PaymentCheckoutController;
 use App\Http\Controllers\Public\ReviewController;
 use App\Http\Controllers\Public\ReviewsController;
 use App\Http\Controllers\Public\RulesController;
 use App\Http\Controllers\Public\TermsController;
 use App\Http\Controllers\Public\UsefulPlacesController;
-use App\Http\Controllers\Admin\NewsletterController;
 use App\Http\Controllers\SitemapController;
 use Illuminate\Support\Facades\Route;
 
@@ -61,6 +62,15 @@ foreach ($locales as $locale) {
         Route::post('/'.$slug['availability'], [BookingController::class, 'requestAvailability'])->name('booking.request');
         Route::post('/'.$slug['availability'].'/quote', [BookingController::class, 'quote'])->name('booking.quote');
         Route::get('/'.$slug['thanks'], [BookingController::class, 'thanks'])->name('booking.thanks');
+
+        Route::get('/'.$slug['payment'].'/{token}', [PaymentCheckoutController::class, 'show'])
+            ->where('token', '[A-Za-z0-9]{64}')
+            ->middleware('throttle:30,1')
+            ->name('payment.show');
+        Route::post('/'.$slug['payment'].'/{token}/checkout-session', [PaymentCheckoutController::class, 'start'])
+            ->where('token', '[A-Za-z0-9]{64}')
+            ->middleware('throttle:10,1')
+            ->name('payment.session');
     });
 }
 

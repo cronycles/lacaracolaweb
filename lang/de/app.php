@@ -413,4 +413,19 @@ return [
     'admin_password_error_mismatch' => 'Die beiden Passwörter stimmen nicht überein.',
     'admin_password_requirements' => 'Das neue Passwort muss sich vom vorherigen unterscheiden und mindestens 8 Zeichen enthalten.',
 
+    'payment_checkout_title' => 'Sichere Zahlung',
+    'payment_checkout_intro' => 'Schließen Sie die Zahlung für den Aufenthalt an den angezeigten Daten ab. Die Buchung wird erst nach erfolgreicher Zahlungsprüfung bestätigt.',
+    'payment_checkout_checkin' => 'Anreise',
+    'payment_checkout_checkout' => 'Abreise',
+    'payment_checkout_total' => 'Gesamtbetrag des Aufenthalts',
+    'payment_checkout_parking' => 'Parkplatz: :price, vor Ort zu bezahlen.',
+    'payment_checkout_security' => 'Die Zahlung wird sicher von Stripe abgewickelt. Wir erhalten oder speichern keine Kartendaten.',
+    'payment_checkout_loading' => 'Sicherer Checkout wird vorbereitet…',
+    'payment_checkout_retry' => 'Erneut versuchen',
+    'payment_checkout_pending' => 'Die Zahlung wird geprüft. Zahlen Sie nicht erneut; die Bestätigung erscheint nach der Prüfung.',
+    'payment_checkout_paid' => 'Zahlung eingegangen und Buchung bestätigt.',
+    'payment_checkout_unavailable' => 'Dieses Zahlungsangebot ist nicht mehr verfügbar. Wenden Sie sich an den Eigentümer.',
+    'payment_checkout_error' => 'Der Checkout konnte nicht geöffnet werden. Bitte versuchen Sie es erneut; Wiederholungen werden sicher verarbeitet.',
+    'payment_checkout_javascript_required' => 'Zum Bezahlen muss JavaScript aktiviert sein.',
+
 ];

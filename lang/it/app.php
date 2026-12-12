@@ -421,4 +421,19 @@ return [
     'footer_book' => 'Prenota',
     'footer_legal' => '© :year La Caracola — Tutti i diritti riservati.',
 
+    'payment_checkout_title' => 'Pagamento sicuro',
+    'payment_checkout_intro' => 'Completa il pagamento del soggiorno per le date indicate. La prenotazione sarà confermata solo dopo la verifica del pagamento.',
+    'payment_checkout_checkin' => 'Check-in',
+    'payment_checkout_checkout' => 'Check-out',
+    'payment_checkout_total' => 'Totale soggiorno',
+    'payment_checkout_parking' => 'Parcheggio: :price, da pagare in loco.',
+    'payment_checkout_security' => 'Il pagamento è gestito in modo sicuro da Stripe. Non riceviamo né memorizziamo i dati della carta.',
+    'payment_checkout_loading' => 'Preparazione del pagamento…',
+    'payment_checkout_retry' => 'Riprova',
+    'payment_checkout_pending' => 'Pagamento in verifica. Non ripeterlo: ti mostreremo la conferma appena sarà verificato.',
+    'payment_checkout_paid' => 'Pagamento ricevuto e prenotazione confermata.',
+    'payment_checkout_unavailable' => 'Questa offerta di pagamento non è più disponibile. Contatta il proprietario per assistenza.',
+    'payment_checkout_error' => 'Non è stato possibile aprire il pagamento. Riprova; i tentativi vengono gestiti in modo sicuro.',
+    'payment_checkout_javascript_required' => 'Per pagare è necessario attivare JavaScript.',
+
 ];

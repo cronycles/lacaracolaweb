@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Payments;
 
+use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
@@ -34,6 +35,7 @@ class PaymentOfferService
         private readonly BookingCreationService $bookingCreationService,
         private readonly PaymentPolicySettings $paymentPolicySettings,
         private readonly PricingQuoteService $pricingQuoteService,
+        private readonly PaymentGatewayInterface $paymentGateway,
     ) {}
 
     /**
@@ -252,13 +254,14 @@ class PaymentOfferService
             }
 
             $attemptNumber = $offer->attempts()->count() + 1;
+            $provider = $this->paymentGateway->providerName();
 
             return PaymentAttempt::create([
                 'payment_offer_id' => $offer->id,
-                'provider' => 'stripe',
+                'provider' => $provider,
                 'state' => PaymentAttempt::STATE_CREATED,
-                'provider_idempotency_key' => hash('sha256', "stripe:offer:{$offer->id}:attempt:{$attemptNumber}"),
-                'livemode' => config('services.stripe.mode') === 'live',
+                'provider_idempotency_key' => hash('sha256', "{$provider}:offer:{$offer->id}:attempt:{$attemptNumber}"),
+                'livemode' => $this->paymentGateway->isLiveMode(),
                 'amount_cents' => $offer->amount_cents,
                 'currency' => $offer->currency,
                 'checkout_expires_at' => $offer->hold_expires_at,
@@ -266,13 +269,29 @@ class PaymentOfferService
         });
     }
 
-    public function markAttemptOpen(int $attemptId, string $checkoutSessionId, DateTimeInterface $expiresAt): PaymentAttempt
+    public function findByPublicToken(string $token): PaymentOffer
     {
+        return PaymentOffer::query()
+            ->where('public_token_hash', hash('sha256', $token))
+            ->firstOrFail();
+    }
+
+    public function markAttemptOpen(
+        int $attemptId,
+        string $checkoutSessionId,
+        DateTimeInterface $expiresAt,
+        ?string $paymentId = null,
+    ): PaymentAttempt {
         if ($checkoutSessionId === '' || mb_strlen($checkoutSessionId) > 255) {
             throw new LogicException('A valid provider checkout session ID is required.');
         }
 
-        return $this->availabilityLockService->synchronize(function () use ($attemptId, $checkoutSessionId, $expiresAt): PaymentAttempt {
+        return $this->availabilityLockService->synchronize(function () use (
+            $attemptId,
+            $checkoutSessionId,
+            $expiresAt,
+            $paymentId,
+        ): PaymentAttempt {
             [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
 
             if ($attempt->state === PaymentAttempt::STATE_OPEN
@@ -280,21 +299,80 @@ class PaymentOfferService
                 return $attempt;
             }
 
-            if ($attempt->state !== PaymentAttempt::STATE_CREATED) {
+            if (! in_array($attempt->state, [PaymentAttempt::STATE_CREATED, PaymentAttempt::STATE_UNCERTAIN], true)) {
                 throw new LogicException('Only a newly created attempt can be opened.');
             }
 
             $expiry = Carbon::instance($expiresAt);
 
-            if ($offer->hold_expires_at !== null && $expiry->gt($offer->hold_expires_at)) {
-                throw new LogicException('A checkout session cannot outlive its direct-payment hold.');
+            if ($expiry->isPast() || $expiry->gt(now()->addHours(24))) {
+                throw new LogicException('A checkout session must expire within the supported provider window.');
             }
 
             $attempt->update([
                 'state' => PaymentAttempt::STATE_OPEN,
                 'provider_checkout_session_id' => $checkoutSessionId,
+                'provider_payment_id' => $paymentId,
                 'checkout_expires_at' => $expiry,
             ]);
+
+            if ($offer->flow === PaymentOffer::FLOW_DIRECT) {
+                $offer->update(['hold_expires_at' => $expiry]);
+            }
+            if ($offer->state === PaymentOffer::STATE_PROCESSING) {
+                $offer->update(['state' => PaymentOffer::STATE_OPEN]);
+            }
+
+            return $attempt->fresh();
+        });
+    }
+
+    public function markAttemptUncertain(int $attemptId, ?string $failureCode = null): PaymentAttempt
+    {
+        return $this->availabilityLockService->synchronize(function () use ($attemptId, $failureCode): PaymentAttempt {
+            [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
+
+            if (in_array($attempt->state, [PaymentAttempt::STATE_UNCERTAIN, PaymentAttempt::STATE_PROCESSING], true)) {
+                return $attempt;
+            }
+
+            if (! in_array($attempt->state, [PaymentAttempt::STATE_CREATED, PaymentAttempt::STATE_OPEN], true)) {
+                throw new LogicException('This payment attempt cannot become uncertain from its current state.');
+            }
+
+            $attempt->update([
+                'state' => PaymentAttempt::STATE_UNCERTAIN,
+                'processing_at' => now(),
+                'failure_code' => $failureCode,
+            ]);
+            $offer->update(['state' => PaymentOffer::STATE_PROCESSING]);
+
+            return $attempt->fresh();
+        });
+    }
+
+    public function markAttemptExpired(int $attemptId): PaymentAttempt
+    {
+        return $this->availabilityLockService->synchronize(function () use ($attemptId): PaymentAttempt {
+            [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
+
+            if ($attempt->state === PaymentAttempt::STATE_EXPIRED) {
+                return $attempt;
+            }
+
+            if (! in_array($attempt->state, [
+                PaymentAttempt::STATE_CREATED,
+                PaymentAttempt::STATE_OPEN,
+                PaymentAttempt::STATE_UNCERTAIN,
+            ], true)) {
+                throw new LogicException('Only a non-processing checkout can be marked expired.');
+            }
+
+            $attempt->update([
+                'state' => PaymentAttempt::STATE_EXPIRED,
+                'last_reconciled_at' => now(),
+            ]);
+            $this->reopenOfferIfNoActiveAttempts($offer);
 
             return $attempt->fresh();
         });
@@ -309,7 +387,11 @@ class PaymentOfferService
                 return $attempt;
             }
 
-            if (! in_array($attempt->state, [PaymentAttempt::STATE_CREATED, PaymentAttempt::STATE_OPEN], true)) {
+            if (! in_array($attempt->state, [
+                PaymentAttempt::STATE_CREATED,
+                PaymentAttempt::STATE_OPEN,
+                PaymentAttempt::STATE_UNCERTAIN,
+            ], true)) {
                 throw new LogicException('This payment attempt cannot enter processing from its current state.');
             }
 
@@ -326,13 +408,17 @@ class PaymentOfferService
     public function markAttemptFailed(int $attemptId, ?string $failureCode = null): PaymentAttempt
     {
         return $this->availabilityLockService->synchronize(function () use ($attemptId, $failureCode): PaymentAttempt {
-            [, $attempt] = $this->lockOfferAndAttempt($attemptId);
+            [$offer, $attempt] = $this->lockOfferAndAttempt($attemptId);
 
             if ($attempt->state === PaymentAttempt::STATE_FAILED) {
                 return $attempt;
             }
 
-            if (! in_array($attempt->state, [PaymentAttempt::STATE_CREATED, PaymentAttempt::STATE_OPEN], true)) {
+            if (! in_array($attempt->state, [
+                PaymentAttempt::STATE_CREATED,
+                PaymentAttempt::STATE_OPEN,
+                PaymentAttempt::STATE_UNCERTAIN,
+            ], true)) {
                 throw new LogicException('A processing or terminal payment attempt requires reconciliation.');
             }
 
@@ -341,6 +427,7 @@ class PaymentOfferService
                 'failed_at' => now(),
                 'failure_code' => $failureCode,
             ]);
+            $this->reopenOfferIfNoActiveAttempts($offer);
 
             return $attempt->fresh();
         });
@@ -635,6 +722,16 @@ class PaymentOfferService
             ignoreBookingId: $offer->booking_id,
             ignoreBlockId: $offer->availability_block_id,
         );
+    }
+
+    private function reopenOfferIfNoActiveAttempts(PaymentOffer $offer): void
+    {
+        if (
+            $offer->state === PaymentOffer::STATE_PROCESSING
+            && ! $offer->attempts()->whereIn('state', self::ACTIVE_ATTEMPT_STATES)->exists()
+        ) {
+            $offer->update(['state' => PaymentOffer::STATE_OPEN]);
+        }
     }
 
     /**

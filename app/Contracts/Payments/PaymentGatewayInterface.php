@@ -1,0 +1,30 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Contracts\Payments;
+
+use App\Models\PaymentAttempt;
+use App\Models\PaymentOffer;
+use App\Services\Payments\GatewayCheckoutSession;
+use App\Services\Payments\NormalizedPaymentEvent;
+use App\Services\Payments\PaymentStatus;
+
+interface PaymentGatewayInterface
+{
+    public function providerName(): string;
+
+    public function isLiveMode(): bool;
+
+    public function createCheckout(
+        PaymentOffer $offer,
+        PaymentAttempt $attempt,
+        string $returnUrl,
+    ): GatewayCheckoutSession;
+
+    public function retrieveCheckout(PaymentAttempt $attempt): GatewayCheckoutSession;
+
+    public function expireCheckout(PaymentAttempt $attempt): PaymentStatus;
+
+    public function verifyNotification(string $payload, string $signature): NormalizedPaymentEvent;
+}

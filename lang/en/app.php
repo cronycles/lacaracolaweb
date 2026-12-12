@@ -412,4 +412,19 @@ return [
     'footer_book' => 'Book',
     'footer_legal' => '© :year La Caracola — All rights reserved.',
 
+    'payment_checkout_title' => 'Secure payment',
+    'payment_checkout_intro' => 'Complete payment for the stay on the dates shown. The booking will be confirmed only after the payment has been verified.',
+    'payment_checkout_checkin' => 'Check-in',
+    'payment_checkout_checkout' => 'Check-out',
+    'payment_checkout_total' => 'Stay total',
+    'payment_checkout_parking' => 'Parking: :price, payable locally.',
+    'payment_checkout_security' => 'Payment is securely handled by Stripe. We do not receive or store card details.',
+    'payment_checkout_loading' => 'Preparing secure checkout…',
+    'payment_checkout_retry' => 'Try again',
+    'payment_checkout_pending' => 'Payment is being verified. Do not pay again; we will show confirmation once it is verified.',
+    'payment_checkout_paid' => 'Payment received and booking confirmed.',
+    'payment_checkout_unavailable' => 'This payment offer is no longer available. Contact the owner for help.',
+    'payment_checkout_error' => 'Checkout could not be opened. Please try again; retries are handled safely.',
+    'payment_checkout_javascript_required' => 'JavaScript must be enabled to pay.',
+
 ];
