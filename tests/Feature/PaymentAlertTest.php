@@ -236,6 +236,13 @@ class PaymentAlertTest extends TestCase
 
             $this->assertStringContainsString(__('app.stripe_payment_confirmation_title', [], $locale), $guestHtml);
             $this->assertStringContainsString(__('app.stripe_host_keeper_title', [], $locale), $hostKeeperHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_google_maps', [], $locale), $guestHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_apple_maps', [], $locale), $guestHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_openstreetmap', [], $locale), $guestHtml);
+            $this->assertStringContainsString('€ '.match ($locale) {
+                'en' => '650.25',
+                default => '650,25',
+            }, $guestHtml);
         }
     }
 

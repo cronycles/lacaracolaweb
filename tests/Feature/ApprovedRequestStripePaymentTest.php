@@ -128,6 +128,59 @@ class ApprovedRequestStripePaymentTest extends TestCase
         $this->assertFalse($booking->fresh()->income_paid);
     }
 
+    public function test_approved_payment_link_email_localizes_amount_parking_period_and_link(): void
+    {
+        Mail::fake();
+
+        $formattedAmounts = [
+            'it' => '1.234,50',
+            'en' => '1,234.50',
+            'fr' => '1 234,50',
+            'de' => '1.234,50',
+        ];
+        $formattedParkingAmounts = [
+            'it' => '30,00',
+            'en' => '30.00',
+            'fr' => '30,00',
+            'de' => '30,00',
+        ];
+        $dateOffset = 0;
+
+        foreach ($formattedAmounts as $locale => $formattedAmount) {
+            $daysFromNow = 30 + ($dateOffset++ * 7);
+            $booking = $this->approveRequest([
+                'locale' => $locale,
+                'checkin' => now()->addDays($daysFromNow)->toDateString(),
+                'checkout' => now()->addDays($daysFromNow + 4)->toDateString(),
+                'estimated_total_amount' => 1234.50,
+            ]);
+            $booking->update([
+                'income_amount' => '1234.50',
+                'parking_amount' => '30.00',
+                'income_includes_parking' => false,
+            ]);
+
+            $this->actingAs($this->admin)
+                ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+                ->assertRedirect();
+
+            $mail = Mail::sent(ApprovedBookingPaymentLinkMail::class)->last();
+            $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $mail);
+            $html = $mail->render();
+            $this->assertStringContainsString(__('app.approved_payment_link_title', [], $locale), $html);
+            $this->assertStringContainsString($formattedAmount.' €', $html);
+            $this->assertStringContainsString($formattedParkingAmounts[$locale].' €', $html);
+            $this->assertStringContainsString(__('app.approved_payment_link_parking', [], $locale), $html);
+            $deadline = $mail->paymentDeadline->copy()->locale($locale)->translatedFormat('d F Y \\a\\l\\l\\e H:i');
+            $this->assertStringContainsString(__('app.approved_payment_link_deadline', [
+                'deadline' => $deadline,
+            ], $locale), $html);
+            $this->assertStringContainsString(__('app.approved_payment_link_deadline_note', [], $locale), $html);
+            $this->assertStringContainsString('/'.$locale.'/'.config('routes.slugs.'.$locale.'.payment').'/', $mail->paymentUrl);
+            $this->assertSame($locale, $mail->locale);
+        }
+    }
+
     public function test_expired_indicative_period_does_not_cancel_booking_or_release_dates(): void
     {
         Mail::fake();

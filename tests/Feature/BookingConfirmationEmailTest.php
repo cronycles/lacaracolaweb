@@ -53,10 +53,12 @@ class BookingConfirmationEmailTest extends TestCase
 
     private function createBooking(array $overrides = []): Booking
     {
+        $personEmail = $overrides['person_email'] ?? 'anna.verdi@example.com';
+        unset($overrides['person_email']);
         $person = Person::create([
             'first_name' => 'Anna',
             'last_name' => 'Verdi',
-            'email' => 'anna.verdi@example.com',
+            'email' => $personEmail,
         ]);
 
         return Booking::create(array_merge([
@@ -184,17 +186,76 @@ class BookingConfirmationEmailTest extends TestCase
 
         $html = (new BookingPaymentReceivedMail($booking))->render();
 
-        $this->assertStringContainsString('Pagamento ricevuto correttamente', $html);
+        $this->assertStringContainsString(__('app.booking_payment_received_mail_title'), $html);
         $this->assertStringContainsString('500,00', $html);
         $this->assertStringNotContainsString('570,00', $html);
         $this->assertStringContainsString('30,00', $html);
-        $this->assertStringContainsString('Compila il check-in online', $html);
+        $this->assertStringContainsString(__('app.booking_confirmed_mail_checkin_button'), $html);
         $this->assertStringContainsString('keeper@example.com', $html);
         $this->assertStringContainsString('+39 333 1234567', $html);
         $this->assertStringContainsString('Via Aurelia 64', $html);
         $this->assertStringContainsString('google.com/maps', $html);
         $this->assertStringContainsString('maps.apple.com', $html);
         $this->assertStringContainsString('openstreetmap.org', $html);
+    }
+
+    public function test_legacy_payment_emails_are_localized_and_distinguish_pending_from_paid(): void
+    {
+        $formattedAmounts = [
+            'it' => '1.234,50',
+            'en' => '1,234.50',
+            'fr' => '1 234,50',
+            'de' => '1.234,50',
+        ];
+        $formattedParkingAmounts = [
+            'it' => '30,00',
+            'en' => '30.00',
+            'fr' => '30,00',
+            'de' => '30,00',
+        ];
+        $bankTransferCopy = [
+            'it' => 'bonifico bancario',
+            'en' => 'bank transfer',
+            'fr' => 'virement bancaire',
+            'de' => 'Banküberweisung',
+        ];
+
+        foreach ($formattedAmounts as $locale => $formattedAmount) {
+            $booking = $this->createBooking([
+                'locale' => $locale,
+                'person_email' => 'anna-'.$locale.'@example.com',
+                'income_amount' => '1234.50',
+                'parking_amount' => '30.00',
+                'income_includes_parking' => false,
+                'parking_paid' => false,
+            ]);
+
+            $pendingMail = new BookingConfirmedMail($booking);
+            $pendingHtml = $pendingMail->render();
+            $this->assertSame($locale, $pendingMail->locale);
+            $this->assertStringContainsString(__('app.booking_confirmed_mail_title', [], $locale), $pendingHtml);
+            $this->assertStringContainsString($bankTransferCopy[$locale], $pendingHtml);
+            $this->assertStringContainsString($formattedAmount, $pendingHtml);
+            $this->assertStringContainsString($formattedParkingAmounts[$locale], $pendingHtml);
+            $this->assertStringContainsString($pendingMail->checkinUrl, $pendingHtml);
+            $this->assertStringContainsString('IT81A0301503200000005220710', $pendingHtml);
+            $this->assertStringContainsString(__('app.booking_confirmed_mail_reference', [], $locale), $pendingHtml);
+            $deadline = $pendingMail->paymentDeadline->copy()->locale($locale)->translatedFormat('d F Y \\a\\l\\l\\e H:i');
+            $this->assertStringContainsString(__('app.booking_confirmed_mail_deadline', [
+                'deadline' => $deadline,
+            ], $locale), $pendingHtml);
+            $this->assertStringContainsString(__('app.booking_confirmed_mail_parking', [], $locale), $pendingHtml);
+
+            $paidMail = new BookingPaymentReceivedMail($booking);
+            $paidHtml = $paidMail->render();
+            $this->assertSame($locale, $paidMail->locale);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_title', [], $locale), $paidHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_google_maps', [], $locale), $paidHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_apple_maps', [], $locale), $paidHtml);
+            $this->assertStringContainsString(__('app.booking_payment_received_mail_openstreetmap', [], $locale), $paidHtml);
+            $this->assertStringNotContainsString($bankTransferCopy[$locale], $paidHtml);
+            $this->assertStringContainsString($formattedAmount, $paidHtml);
+        }
     }
 
     public function test_manual_checkin_reminder_fails_gracefully_without_guest_email(): void

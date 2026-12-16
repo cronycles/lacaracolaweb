@@ -346,6 +346,8 @@ reporting history is placed below the page title as a separate action.
 - The booking form displays inclusion checks and a live indicative net. Included parking follows the receipt status and date and cannot be edited independently. Payment dates are never prefilled from checkout.
 - Booking detail page (`resources/views/admin/bookings/show.blade.php`) exposes the `Segna incassato e conferma` action to users with `manage_bookings`.
 - The action confirms the browser prompt, marks the booking income as paid, sends the guest the payment-received email, and displays the last send timestamp. Resends use the same action after a second confirmation.
+- Guest payment emails render in the booking/payment-offer locale (`it`, `en`, `fr`, or `de`). The legacy bank-transfer email is explicitly pending payment; after manual verification, its localized receipt email confirms payment and retains the check-in, host-contact, address, and map information.
+- The public checkout page uses localized, distinct pending-verification and paid-and-confirmed labels. Browser return or a pending provider status must never be shown as final payment confirmation.
 - The booking detail workflow also shows the last manual/automatic check-in reminder and the last Telegram summary send when available.
 - Admin user create/edit forms expose an optional phone field used for host keeper contact details in guest emails.
 

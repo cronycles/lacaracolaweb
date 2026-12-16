@@ -67,7 +67,9 @@ alwaysApply: true
   manual bookings, imported bookings, and bookings already on the bank-transfer
   path keep the established bank-transfer email and host-keeper workflow.
 
-  After the owner verifies a bank transfer, the admin marks the booking as paid and sends the payment-received email to the guest. This message repeats the essential stay and total-price summary, makes the online check-in request prominent, identifies the configured host keeper contact, and provides the house address with map links. The booking records the payment date and the last time this email was sent.
+  The legacy bank-transfer email explicitly says the booking is awaiting payment and will be confirmed only after the transfer arrives. It retains the bank details, payment reference, transfer deadline, cancellation terms, and check-in link; it does not present an unpaid booking as confirmed.
+
+  After the owner verifies a bank transfer, the admin marks the booking as paid and sends the localized payment-received email to the guest. This message confirms receipt, repeats the essential stay and total-price summary, makes the online check-in request prominent, identifies the configured host keeper contact, and provides the house address with map links. The booking records the payment date and the last time this email was sent. Guest emails use the booking or payment-offer locale (Italian, English, French, or German); paid confirmation is distinct from pending-payment copy.
 
   After Stripe verifies payment and the booking can be finalized without a known date conflict, retryable communications are queued for the guest, payment owner, and each host keeper. The guest receives the localized paid-and-confirmed email with the paid amount and arrival details; host keepers receive operational guest and stay details without the guest's payment amount. Failed deliveries remain visible for retry, while unverified, conflicted, or abandoned payments do not trigger final booking emails.
 

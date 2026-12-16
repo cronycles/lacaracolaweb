@@ -30,7 +30,7 @@
 - [x] 4.1 Add the authorized review/edit/send flow for newly approved Stripe requests, retaining blocked bookings until manual cancellation and preserving legacy bank-transfer bookings; verify edited totals, locale, overdue status and pre-activation/manual/imported regression cases.
 - [x] 4.2 Implement secure offer access and resend with a new indicative period and revocation of previous links; verify no automatic approved-request expiry, and that active payment or ambiguous email delivery cannot produce two payable offers.
 - [x] 4.3 Implement retryable guest confirmation, owner notice and host-keeper operational messages after verified non-conflicting payment; verify appropriate recipients, no guest price for host keepers, repeated events, mail failures and no direct-abandonment email.
-- [ ] 4.4 Update all four localized email templates, booking UI labels and `docs/business-doc.mdc`/frontend documentation; verify links, price, indicative period, parking and pending/confirmed wording for both new and legacy flows.
+- [x] 4.4 Update all four localized email templates, booking UI labels and `docs/business-doc.mdc`/frontend documentation; verify links, price, indicative period, parking and pending/confirmed wording for both new and legacy flows.
 - [ ] 4.5 Preserve manual guest contact on cancellation of approved unpaid bookings; verify no automatic guest cancellation email is sent, including when a payment outcome is uncertain.
 
 ## 5. Direct booking and public checkout

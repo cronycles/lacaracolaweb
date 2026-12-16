@@ -7,8 +7,8 @@
     <h1>🐚 {{ __('app.booking_confirmed_mail_title') }}</h1>
 
     <p>{{ __('app.booking_confirmed_mail_intro', [
-        'checkin'  => $booking->checkin->translatedFormat('d F Y'),
-        'checkout' => $booking->checkout->translatedFormat('d F Y'),
+        'checkin'  => $booking->checkin->copy()->locale($mailLocale)->translatedFormat('d F Y'),
+        'checkout' => $booking->checkout->copy()->locale($mailLocale)->translatedFormat('d F Y'),
     ]) }}</p>
 
     <div class="section">
@@ -20,11 +20,11 @@
             </tr>
             <tr>
                 <th>{{ __('app.booking_confirmed_mail_checkin') }}</th>
-                <td>{{ $booking->checkin->translatedFormat('d F Y') }} ({{ __('app.booking_confirmed_mail_from') }} {{ config('apartment.booking.checkin_time') }})</td>
+                <td>{{ $booking->checkin->copy()->locale($mailLocale)->translatedFormat('d F Y') }} ({{ __('app.booking_confirmed_mail_from') }} {{ config('apartment.booking.checkin_time') }})</td>
             </tr>
             <tr>
                 <th>{{ __('app.booking_confirmed_mail_checkout') }}</th>
-                <td>{{ $booking->checkout->translatedFormat('d F Y') }} ({{ __('app.booking_confirmed_mail_by') }} {{ config('apartment.booking.checkout_time') }})</td>
+                <td>{{ $booking->checkout->copy()->locale($mailLocale)->translatedFormat('d F Y') }} ({{ __('app.booking_confirmed_mail_by') }} {{ config('apartment.booking.checkout_time') }})</td>
             </tr>
             <tr>
                 <th>{{ __('app.booking_adults') }}</th>
@@ -51,13 +51,13 @@
             @if ($booking->house_price !== null)
             <tr>
                 <th>{{ __('app.booking_confirmed_mail_house_total') }}</th>
-                <td>€ {{ number_format($booking->house_price, 2, ',', '.') }}</td>
+                <td>€ {{ $formattedHouseAmount }}</td>
             </tr>
             @endif
             @if ($booking->parking_amount !== null)
             <tr>
                 <th>{{ __('app.booking_confirmed_mail_parking') }}</th>
-                <td>€ {{ number_format((float) $booking->parking_amount, 2, ',', '.') }}<br>
+                <td>€ {{ $formattedParkingAmount }}<br>
                     <small>{{ __($booking->income_includes_parking ? 'app.booking_parking_included' : ($booking->parking_paid && $booking->parking_paid_at ? 'app.booking_parking_paid' : 'app.booking_confirmed_mail_parking_payment')) }}</small></td>
             </tr>
             @endif
@@ -89,30 +89,30 @@
             <tr>
                 <th>{{ __('app.booking_confirmed_mail_reference') }}</th>
                 <td>{{ __('app.booking_confirmed_mail_reference_value', [
-                    'checkin'  => $booking->checkin->translatedFormat('d/m/Y'),
-                    'checkout' => $booking->checkout->translatedFormat('d/m/Y'),
+                    'checkin'  => $booking->checkin->copy()->locale($mailLocale)->translatedFormat('d/m/Y'),
+                    'checkout' => $booking->checkout->copy()->locale($mailLocale)->translatedFormat('d/m/Y'),
                 ]) }}</td>
             </tr>
         </table>
 
         <div class="payment-deadline">
-                {!! __('app.booking_confirmed_mail_deadline', ['deadline' => $paymentDeadline->translatedFormat('d F Y \\a\\l\\l\\e H:i')]) !!}
+                {!! __('app.booking_confirmed_mail_deadline', ['deadline' => $paymentDeadline->copy()->locale($mailLocale)->translatedFormat('d F Y \\a\\l\\l\\e H:i')]) !!}
         </div>
     </div>
 
     @if ($cancellationStillFree)
     <div class="section">
         <div class="section-title">{{ __('app.booking_confirmed_mail_cancellation_title') }}</div>
-        <p>{{ __('app.booking_confirmed_mail_cancellation', ['date' => $freeCancellationDate->translatedFormat('d F Y')]) }}</p>
+        <p>{{ __('app.booking_confirmed_mail_cancellation', ['date' => $freeCancellationDate->copy()->locale($mailLocale)->translatedFormat('d F Y')]) }}</p>
     </div>
     @endif
 
     @if ($booking->bookingRequest)
     <div class="callout">
         {!! __('app.booking_confirmed_mail_terms', [
-            'date'      => $booking->bookingRequest->terms_accepted_at->translatedFormat('d F Y \a\l\l\e H:i'),
-            'rules_url' => route_locale('rules'),
-            'terms_url' => route_locale('terms'),
+            'date'      => $booking->bookingRequest->terms_accepted_at->copy()->locale($mailLocale)->translatedFormat('d F Y \a\l\l\e H:i'),
+            'rules_url' => route_locale('rules', [], $mailLocale),
+            'terms_url' => route_locale('terms', [], $mailLocale),
         ]) !!}
     </div>
     @endif

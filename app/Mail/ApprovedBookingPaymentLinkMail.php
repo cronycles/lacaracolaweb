@@ -6,6 +6,7 @@ namespace App\Mail;
 
 use App\Models\Booking;
 use App\Models\PaymentOffer;
+use App\Support\LocalizedMoney;
 use Carbon\Carbon;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Content;
@@ -38,7 +39,8 @@ class ApprovedBookingPaymentLinkMail extends Mailable
     ) {
         $offer->loadMissing(['booking.person', 'booking.bookingRequest']);
         $this->booking = $offer->booking ?? throw new LogicException('An approved payment offer must belong to a booking.');
-        $locale = $offer->locale ?: 'it';
+        $locale = $offer->locale ?: (string) config('routes.fallback', 'it');
+        $this->locale($locale);
         $this->paymentDeadline = $sentAt->copy()->addHours(
             (int) ($offer->policy_snapshot['approved_payment_period_hours'] ?? 48),
         );
@@ -48,15 +50,10 @@ class ApprovedBookingPaymentLinkMail extends Mailable
         $this->cancellationStillFree = $this->freeCancellationDate->isFuture();
         $this->paymentUrl = route($locale.'.payment.show', ['token' => $token]);
 
-        [$decimalSeparator, $thousandsSeparator] = match ($locale) {
-            'en' => ['.', ','],
-            'fr' => [',', ' '],
-            default => [',', '.'],
-        };
-        $this->formattedAmount = number_format($offer->amount_cents / 100, 2, $decimalSeparator, $thousandsSeparator);
+        $this->formattedAmount = LocalizedMoney::format($offer->amount_cents / 100, $locale);
         $this->formattedParkingAmount = $this->booking->parking_amount === null
             ? null
-            : number_format((float) $this->booking->parking_amount, 2, $decimalSeparator, $thousandsSeparator);
+            : LocalizedMoney::format((float) $this->booking->parking_amount, $locale);
     }
 
     public function envelope(): Envelope

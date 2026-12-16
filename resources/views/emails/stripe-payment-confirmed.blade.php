@@ -47,7 +47,7 @@
                 <tr>
                     <th>{{ __('app.booking_confirmed_mail_parking') }}</th>
                     <td>
-                        € {{ number_format((float) $booking->parking_amount, 2, app()->getLocale() === 'en' ? '.' : ',', app()->getLocale() === 'en' ? ',' : '.') }}<br>
+                        € {{ \App\Support\LocalizedMoney::format((float) $booking->parking_amount, app()->getLocale()) }}<br>
                         <small>{{ __($booking->income_includes_parking ? 'app.booking_parking_included' : ($booking->parking_paid && $booking->parking_paid_at ? 'app.booking_parking_paid' : 'app.booking_confirmed_mail_parking_payment')) }}</small>
                     </td>
                 </tr>
@@ -60,7 +60,7 @@
         <table>
             <tr>
                 <th>{{ __('app.stripe_payment_confirmation_amount') }}</th>
-                <td><strong>€ {{ $formattedStripeAmount }}</strong></td>
+                <td><strong>€ {{ \App\Support\LocalizedMoney::format($paymentOffer->amount_cents / 100, app()->getLocale()) }}</strong></td>
             </tr>
             @if ($paymentAttempt?->paid_at)
                 <tr>
@@ -98,9 +98,9 @@
         <div class="section-title">{{ __('app.stripe_payment_confirmation_address_title') }}</div>
         <p><strong>{{ config('apartment.name') }}</strong><br>{{ $address }}</p>
         <p>
-            <a href="{{ $mapLinks['google'] }}">Google Maps</a><br>
-            <a href="{{ $mapLinks['apple'] }}">Apple Maps</a><br>
-            <a href="{{ $mapLinks['openstreetmap'] }}">OpenStreetMap</a>
+            <a href="{{ $mapLinks['google'] }}">{{ __('app.booking_payment_received_mail_google_maps') }}</a><br>
+            <a href="{{ $mapLinks['apple'] }}">{{ __('app.booking_payment_received_mail_apple_maps') }}</a><br>
+            <a href="{{ $mapLinks['openstreetmap'] }}">{{ __('app.booking_payment_received_mail_openstreetmap') }}</a>
         </p>
     </div>
 @endsection

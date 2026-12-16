@@ -8,6 +8,7 @@ use App\Models\Booking;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Models\User;
+use App\Support\LocalizedMoney;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Address;
 use Illuminate\Mail\Mailables\Content;
@@ -21,7 +22,11 @@ class BookingPaymentReceivedMail extends Mailable
 
     public readonly string $checkinUrl;
 
-    public readonly string $formattedStripeAmount;
+    public readonly ?string $formattedHouseAmount;
+
+    public readonly ?string $formattedParkingAmount;
+
+    public readonly string $mailLocale;
 
     public readonly string $address;
 
@@ -36,24 +41,19 @@ class BookingPaymentReceivedMail extends Mailable
         public readonly ?PaymentAttempt $paymentAttempt = null,
     ) {
         $this->booking->loadMissing('person');
+        $this->mailLocale = $paymentOffer?->locale
+            ?: $booking->locale
+            ?: (string) config('routes.fallback', 'it');
+        $this->locale($this->mailLocale);
 
         $token = $booking->checkin_token ?: $booking->generateCheckinToken();
         $this->checkinUrl = route('checkin.show', $token);
-        $formattedStripeAmount = '';
-        if ($paymentOffer !== null) {
-            [$decimalSeparator, $thousandsSeparator] = match ($paymentOffer->locale) {
-                'en' => ['.', ','],
-                'fr' => [',', ' '],
-                default => [',', '.'],
-            };
-            $formattedStripeAmount = number_format(
-                $paymentOffer->amount_cents / 100,
-                2,
-                $decimalSeparator,
-                $thousandsSeparator,
-            );
-        }
-        $this->formattedStripeAmount = $formattedStripeAmount;
+        $this->formattedHouseAmount = $booking->house_price === null
+            ? null
+            : LocalizedMoney::format($booking->house_price, $this->mailLocale);
+        $this->formattedParkingAmount = $booking->parking_amount === null
+            ? null
+            : LocalizedMoney::format((float) $booking->parking_amount, $this->mailLocale);
 
         $address = config('apartment.address', []);
         $this->address = implode(', ', array_filter([
@@ -81,7 +81,7 @@ class BookingPaymentReceivedMail extends Mailable
     {
         return new Envelope(
             subject: $this->paymentOffer === null
-                ? 'Pagamento ricevuto — La Caracola'
+                ? __('app.booking_payment_received_mail_subject')
                 : __('app.stripe_payment_confirmation_subject'),
             bcc: [new Address(config('apartment.email'))],
         );

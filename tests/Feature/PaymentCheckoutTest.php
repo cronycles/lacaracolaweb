@@ -82,6 +82,24 @@ class PaymentCheckoutTest extends TestCase
             ->assertNotFound();
     }
 
+    public function test_checkout_pending_and_confirmed_labels_are_localized_for_all_supported_locales(): void
+    {
+        foreach (['it', 'en', 'fr', 'de'] as $locale) {
+            $created = $this->createApprovedOffer(locale: $locale);
+            $url = route($locale.'.payment.show', ['token' => $created['token']]);
+
+            $created['offer']->update(['state' => PaymentOffer::STATE_PROCESSING]);
+            $this->get($url)
+                ->assertOk()
+                ->assertSee(__('app.payment_checkout_pending', [], $locale));
+
+            $created['offer']->update(['state' => PaymentOffer::STATE_PAID]);
+            $this->get($url)
+                ->assertOk()
+                ->assertSee(__('app.payment_checkout_paid', [], $locale));
+        }
+    }
+
     public function test_private_checkout_does_not_send_the_bearer_url_to_analytics(): void
     {
         config([
@@ -319,12 +337,12 @@ class PaymentCheckoutTest extends TestCase
         $this->assertSame(PaymentAttempt::STATE_PROCESSING, $attempt->fresh()->state);
     }
 
-    private function createApprovedOffer(?Carbon $sentAt = null): array
+    private function createApprovedOffer(?Carbon $sentAt = null, string $locale = 'it'): array
     {
         $person = Person::create([
             'first_name' => 'Anna',
             'last_name' => 'Guest',
-            'email' => 'anna@example.test',
+            'email' => 'anna-'.$locale.'@example.test',
         ]);
         $booking = Booking::create([
             'person_id' => $person->id,
@@ -332,7 +350,7 @@ class PaymentCheckoutTest extends TestCase
             'checkout' => '2030-07-23',
             'adults' => 2,
             'source' => 'direct',
-            'locale' => 'it',
+            'locale' => $locale,
             'income_amount' => '650.25',
             'income_paid' => false,
         ]);
@@ -347,8 +365,8 @@ class PaymentCheckoutTest extends TestCase
             'checkout' => $booking->checkout,
             'amount_cents' => 65025,
             'currency' => 'EUR',
-            'locale' => 'it',
-            'guest_snapshot' => ['email' => 'anna@example.test'],
+            'locale' => $locale,
+            'guest_snapshot' => ['email' => 'anna-'.$locale.'@example.test'],
             'price_snapshot' => ['amount_cents' => 65025, 'parking_requested' => false],
             'policy_snapshot' => [
                 'approved_payment_period_hours' => 48,
@@ -356,7 +374,7 @@ class PaymentCheckoutTest extends TestCase
                 'processing_alert_minutes' => 60,
                 'free_cancellation_days' => 14,
             ],
-            'terms_snapshot' => ['locale' => 'it', 'version' => 'test'],
+            'terms_snapshot' => ['locale' => $locale, 'version' => 'test'],
             'sent_at' => $sentAt ?? now(),
             'indicative_deadline_at' => ($sentAt ?? now())->copy()->addHours(48),
         ]);
