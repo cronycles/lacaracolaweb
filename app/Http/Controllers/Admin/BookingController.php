@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Mail\ApprovedBookingPaymentLinkMail;
 use App\Mail\BookingConfirmedMail;
 use App\Mail\BookingHostKeeperMail;
 use App\Mail\BookingPaymentReceivedMail;
@@ -21,6 +22,7 @@ use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\Payments\ApprovedBookingCancellationOutcome;
 use App\Services\Payments\PaymentOfferService;
+use App\Services\Payments\PaymentPolicySettings;
 use App\Services\TelegramBookingMessageBuilder;
 use App\Services\TelegramService;
 use Carbon\Carbon;
@@ -121,7 +123,7 @@ class BookingController extends Controller
 
     public function show(Booking $prenotazioni): View
     {
-        $prenotazioni->load('person', 'additionalGuests', 'bookingRequest', 'guestReports', 'review');
+        $prenotazioni->load('person', 'additionalGuests', 'bookingRequest', 'guestReports', 'review', 'paymentOffers');
         if (auth()->user()->hasPermission('view_accounting')) {
             $prenotazioni->load('paymentOffers.attempts.refunds', 'paymentOffers.attempts.disputes');
         }
@@ -152,12 +154,18 @@ class BookingController extends Controller
             ->orderBy('last_name')
             ->orderBy('first_name')
             ->get();
+        $approvedPaymentOffer = $prenotazioni->paymentOffers
+            ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
+            ->sortByDesc('id')
+            ->first();
 
         return view('admin.bookings.show', [
             'booking' => $prenotazioni,
             'selectablePeople' => $selectablePeople,
             'hostKeeperEmails' => $hostKeeperEmails,
             'telegramRecipients' => $telegramRecipients,
+            'approvedPaymentOffer' => $approvedPaymentOffer,
+            'stripeApprovedPaymentEnabled' => app(PaymentPolicySettings::class)->current()['enabled'],
         ]);
     }
 
@@ -180,9 +188,15 @@ class BookingController extends Controller
 
     public function edit(Booking $prenotazioni): View
     {
+        $prenotazioni->loadMissing('bookingRequest');
         $people = Person::orderBy('last_name')->orderBy('first_name')->get();
 
-        return view('admin.bookings.form', ['booking' => $prenotazioni, 'people' => $people]);
+        return view('admin.bookings.form', [
+            'booking' => $prenotazioni,
+            'people' => $people,
+            'stripeApprovedPaymentReview' => ($prenotazioni->bookingRequest?->stripe_payment_eligible ?? false)
+                && app(PaymentPolicySettings::class)->current()['enabled'],
+        ]);
     }
 
     public function update(
@@ -235,6 +249,15 @@ class BookingController extends Controller
 
         if (! $updated) {
             return back()->withInput()->withErrors(['checkin' => __('app.booking_dates_unavailable')]);
+        }
+
+        $prenotazioni->loadMissing('bookingRequest');
+        if (
+            $prenotazioni->bookingRequest?->stripe_payment_eligible
+            && app(PaymentPolicySettings::class)->current()['enabled']
+        ) {
+            return redirect()->route('admin.bookings.show', $prenotazioni)
+                ->with('success', 'Importo della richiesta Stripe salvato: verifica il riepilogo prima di inviare il link di pagamento.');
         }
 
         return redirect()->route('admin.bookings.index')->with('success', 'Prenotazione aggiornata.');
@@ -292,7 +315,16 @@ class BookingController extends Controller
             ->where(function ($query): void {
                 $query->where(function ($query): void {
                     $query->whereNull('revoked_at')
-                        ->whereIn('state', [PaymentOffer::STATE_OPEN, PaymentOffer::STATE_PROCESSING]);
+                        ->where(function ($query): void {
+                            $query->where('state', PaymentOffer::STATE_PROCESSING)
+                                ->orWhere(function ($query): void {
+                                    $query->where('state', PaymentOffer::STATE_OPEN)
+                                        ->where(function ($query): void {
+                                            $query->where('flow', '!=', PaymentOffer::FLOW_APPROVED_REQUEST)
+                                                ->orWhereNotNull('sent_at');
+                                        });
+                                });
+                        });
                 })->orWhere('state', PaymentOffer::STATE_CONFLICT)
                     ->orWhereHas('attempts.events', function ($query): void {
                         $query->whereIn('state', ['received', 'review'])
@@ -309,16 +341,62 @@ class BookingController extends Controller
     }
 
     /**
-     * Manually send the "booking confirmed — pay within 48h" email to the guest,
-     * with payment instructions and the free-cancellation deadline. CCs the owner
-     * and sends a separate operational summary to all host keepers.
+     * Send the approved-request Stripe link or the legacy bank-transfer confirmation.
      */
-    public function sendConfirmationEmail(Booking $prenotazioni): RedirectResponse
-    {
+    public function sendConfirmationEmail(
+        Booking $prenotazioni,
+        Request $request,
+        PaymentOfferService $paymentOffers,
+        PaymentPolicySettings $paymentPolicySettings,
+    ): RedirectResponse {
         $prenotazioni->load('person', 'bookingRequest');
 
         if (empty($prenotazioni->person->email)) {
             return redirect()->back()->with('error', "Impossibile inviare: l'ospite non ha un indirizzo email.");
+        }
+
+        $approvedOffer = PaymentOffer::query()
+            ->where('booking_id', $prenotazioni->id)
+            ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
+            ->latest('id')
+            ->first();
+        if ($approvedOffer?->sent_at !== null) {
+            return redirect()->back()->with('error', 'Il link Stripe è già stato inviato. Usa la gestione del link di pagamento per eventuali invii successivi.');
+        }
+
+        $isEligibleApprovedRequest = $prenotazioni->bookingRequest?->stripe_payment_eligible
+            && $prenotazioni->source === 'direct'
+            && ! $prenotazioni->isCanceled()
+            && ! $prenotazioni->income_paid;
+
+        if (
+            $isEligibleApprovedRequest
+            && $paymentPolicySettings->current()['enabled']
+            && $prenotazioni->confirmation_sent_at === null
+        ) {
+            if (! $request->boolean('confirm_amount_reviewed')) {
+                return redirect()->back()->with('error', 'Conferma di aver verificato l’importo salvato prima di inviare il link Stripe.');
+            }
+
+            if (! is_numeric($prenotazioni->income_amount) || (int) round((float) $prenotazioni->income_amount * 100) <= 0) {
+                return redirect()->route('admin.bookings.edit', $prenotazioni)
+                    ->withErrors(['income_amount' => 'Inserisci un importo della prenotazione maggiore di zero prima di inviare il link.']);
+            }
+
+            $created = $paymentOffers->createApprovedOffer($prenotazioni);
+            $sentAt = now();
+            $mail = new ApprovedBookingPaymentLinkMail($created['offer'], $created['token'], $sentAt);
+
+            Mail::to($prenotazioni->person->email)
+                ->locale($created['offer']->locale ?? 'it')
+                ->send($mail);
+
+            $paymentOffers->markApprovedOfferSent($created['offer']->id, $sentAt);
+
+            return redirect()->back()->with(
+                'success',
+                'Link Stripe inviato a '.$prenotazioni->person->email.'. La prenotazione resta in attesa di pagamento e non sarà cancellata automaticamente.',
+            );
         }
 
         if (! User::paymentOwner()) {

@@ -129,6 +129,16 @@ recipients are users with both a non-null `telegram_chat_id` and
 `telegram_notifications_enabled = true`; the UI shows their names, or an explicit
 empty-recipient message.
 
+For an approved request submitted while Stripe is enabled, the owner is redirected
+to the booking edit form to review/save the quoted total. The booking detail action
+then requires explicit confirmation of the saved amount before sending a localized
+private payment link to the guest with the apartment email in BCC; it does not send
+the host-keeper operational email at this stage. The
+booking detail shows the offer state and explicitly marks an elapsed indicative
+deadline as overdue while keeping the booking dates blocked. Requests from before
+Stripe activation, manual bookings, imports, and previously sent bank-transfer
+confirmations retain the existing confirmation and host-keeper controls.
+
 ## Admin payment alerts
 
 The accounting-visible payment alert page is rendered by

@@ -56,13 +56,16 @@ alwaysApply: true
   "request pending owner confirmation" email — not a confirmed booking. The
   owner reviews pending requests in the admin "Richieste" queue (see below)
   and confirms or declines them from there; confirming creates the real
-  `Booking` automatically. The owner then manually sends the "booking
-  confirmed" email with payment instructions and a 48h payment deadline. The
-  guest receives the localized confirmation and the house address is BCCed. Each
-  `host_keeper` user also receives a separate Italian operational email, with
-  the house address BCCed, containing stay details and service costs but not the
-  guest price. If unpaid, the owner cancels the booking manually (no automated
-  cancellation job).
+  `Booking` automatically and redirects the owner to review/edit the quoted
+  total. A request submitted while Stripe is enabled is tagged for the
+  approved-request Stripe flow: after reviewing and saving the amount, the
+  owner manually sends a private payment link. The localized email says that
+  payment is required before final confirmation, shows the agreed amount and
+  indicative deadline, and does not claim that the booking is automatically
+  cancelled when that period passes. The booking dates remain blocked until
+  the owner cancels manually. Requests submitted before Stripe activation,
+  manual bookings, imported bookings, and bookings already on the bank-transfer
+  path keep the established bank-transfer email and host-keeper workflow.
 
   After the owner verifies a bank transfer, the admin marks the booking as paid and sends the payment-received email to the guest. This message repeats the essential stay and total-price summary, makes the online check-in request prominent, identifies the configured host keeper contact, and provides the house address with map links. The booking records the payment date and the last time this email was sent.
 
@@ -170,6 +173,7 @@ repeats the stay contact, house address with map links, cancellation deadline, a
     - reversible logical cancellation via `canceled_at`,
     - canceled bookings remain in history but do not block availability,
     - owner cancellation of an approved Stripe booking first tries to invalidate any open checkout session. If Stripe reports processing/uncertain status or cannot be reached, the owner must explicitly confirm a warning before releasing the dates; the attempt and cancellation audit remain available for reconciliation.
+    - approved Stripe requests require the owner to review/save the booking total before manually sending a localized private payment link; the indicative deadline is displayed as overdue without automatically cancelling the booking or releasing dates.
     - a payment completed after that explicit cancellation leaves the booking cancelled and unconfirmed, raises a warning in the accounting-visible booking detail and the payment-alert page until fully refunded, and requires a manual Stripe refund; the payment owner receives deduplicated operational alerts, but no automatic refund or guest confirmation is sent,
     - deletion and changes to dates or payment are temporarily blocked while a Stripe offer is active, conflicted, or its payment is unresolved,
     - restore is allowed only without conflicts,

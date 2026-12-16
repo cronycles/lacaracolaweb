@@ -51,6 +51,12 @@
         <div class="a-card">
             <div class="a-card__title">{{ $booking->exists ? 'Modifica prenotazione' : 'Nuova prenotazione' }}</div>
 
+            @if (!empty($stripeApprovedPaymentReview) && !$booking->isCanceled())
+                <div class="flash flash--warning" role="status">
+                    Verifica o modifica l’importo della prenotazione. Dopo aver salvato, potrai inviare all’ospite il link Stripe privato; le date restano bloccate fino a una cancellazione manuale.
+                </div>
+            @endif
+
             <form method="POST"
                   action="{{ $booking->exists ? route('admin.bookings.update', $booking) : route('admin.bookings.store') }}">
                 @csrf

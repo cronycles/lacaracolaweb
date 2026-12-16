@@ -8,6 +8,18 @@
         $apartmentEmail = config('apartment.email');
         $hostKeeperSummary = $hostKeeperEmails !== [] ? implode(', ', $hostKeeperEmails) : 'nessun host keeper';
         $telegramSummary = $telegramRecipients !== [] ? implode(', ', $telegramRecipients) : 'nessun destinatario abilitato';
+        $stripeApprovedRequest = $stripeApprovedPaymentEnabled
+            && ($booking->bookingRequest?->stripe_payment_eligible ?? false)
+            && $booking->source === 'direct'
+            && !$booking->isCanceled()
+            && !$booking->income_paid
+            && $booking->confirmation_sent_at === null
+            && ($approvedPaymentOffer === null || $approvedPaymentOffer->sent_at === null);
+        $stripeApprovedAmountReady = is_numeric($booking->income_amount)
+            && (float) $booking->income_amount > 0;
+        $approvedPaymentOverdue = $approvedPaymentOffer?->sent_at !== null
+            && $approvedPaymentOffer->state === \App\Models\PaymentOffer::STATE_OPEN
+            && $approvedPaymentOffer->indicative_deadline_at?->isPast();
         $alloggiatiWebReported = $booking->guestReports->contains(fn ($report) => $report->mode === 'send' && $report->status === 'success');
         $guestReviewAvailable = $booking->hasActiveReviewWindow();
         $lateStripePaymentNeedsRefund = auth()->user()->hasPermission('view_accounting')
@@ -46,22 +58,57 @@
                 <div class="booking-step">
                     <span class="booking-step__number{{ $booking->confirmation_sent_at ? ' booking-step__number--completed' : '' }}" title="{{ $booking->confirmation_sent_at ? 'Conferma prenotazione inviata' : 'Conferma prenotazione non ancora inviata' }}">1</span>
                     <div>
-                        <div class="booking-step__label">Conferma prenotazione</div>
+                        <div class="booking-step__label">{{ $stripeApprovedRequest || $approvedPaymentOffer ? 'Pagamento Stripe' : 'Conferma prenotazione' }}</div>
                         <div class="booking-step__status">
-                            {{ $booking->confirmation_sent_at ? 'Ultimo invio: '.$booking->confirmation_sent_at->format('d/m/Y H:i') : 'Non ancora inviata' }}
+                            @if ($approvedPaymentOverdue)
+                                Periodo indicativo scaduto il {{ $approvedPaymentOffer->indicative_deadline_at->format('d/m/Y H:i') }}; prenotazione attiva e date ancora bloccate.
+                            @elseif ($approvedPaymentOffer?->sent_at)
+                                Link inviato il {{ $approvedPaymentOffer->sent_at->format('d/m/Y H:i') }} ·
+                                @switch($approvedPaymentOffer->state)
+                                    @case(\App\Models\PaymentOffer::STATE_PAID) Pagamento verificato @break
+                                    @case(\App\Models\PaymentOffer::STATE_PROCESSING) Pagamento in corso @break
+                                    @case(\App\Models\PaymentOffer::STATE_CANCELLED) Link revocato @break
+                                    @case(\App\Models\PaymentOffer::STATE_CONFLICT) Richiede intervento @break
+                                    @case(\App\Models\PaymentOffer::STATE_EXPIRED) Link scaduto @break
+                                    @default In attesa di pagamento
+                                @endswitch
+                                @if ($approvedPaymentOffer->indicative_deadline_at)
+                                    · termine indicativo {{ $approvedPaymentOffer->indicative_deadline_at->format('d/m/Y H:i') }}
+                                @endif
+                            @else
+                                {{ $booking->confirmation_sent_at ? 'Ultimo invio: '.$booking->confirmation_sent_at->format('d/m/Y H:i') : 'Non ancora inviata' }}
+                            @endif
                         </div>
                     </div>
                     <div class="booking-step__action">
-                    <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
-                                                    data-confirm-message="{{ $booking->confirmation_sent_at ? 'Email già inviata il '.$booking->confirmation_sent_at->format('d/m/Y H:i').'. Inviare di nuovo?' : 'Inviare l\'email di conferma prenotazione con le istruzioni di pagamento?' }} Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}; email operativa separata agli host keeper: {{ $hostKeeperSummary }}.">
-                        @csrf
-                        <button type="submit" class="btn btn--outline btn--sm">{{ $booking->confirmation_sent_at ? 'Invia di nuovo' : 'Conferma prenotazione' }}</button>
-                                                <span class="booking-step__recipients">A: {{ $guestEmail }} · BCC: {{ $apartmentEmail }} · Host keeper: {{ $hostKeeperSummary }}</span>
-                    </form>
-                    <div class="booking-step__previews">
-                        <a href="{{ route('admin.bookings.email-preview', [$booking, 'confirmation']) }}" target="_blank" rel="noopener" class="booking-preview-link">Anteprima cliente</a>
-                        <a href="{{ route('admin.bookings.email-preview', [$booking, 'host-keeper']) }}" target="_blank" rel="noopener" class="booking-preview-link">Anteprima host keeper</a>
-                    </div>
+                    @if ($stripeApprovedRequest)
+                        @if (!$stripeApprovedAmountReady)
+                            <p class="form-hint">Inserisci un importo maggiore di zero in <a href="{{ route('admin.bookings.edit', $booking) }}">Modifica prenotazione</a> prima di inviare il link.</p>
+                        @else
+                        <p class="form-hint">Verifica l’importo in <a href="{{ route('admin.bookings.edit', $booking) }}">Modifica prenotazione</a> prima di inviare. Importo salvato: € {{ number_format((float) $booking->income_amount, 2, ',', '.') }}.</p>
+                        <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
+                              data-confirm-message="Inviare il link Stripe privato all’ospite per l’importo salvato? La prenotazione resterà in attesa di pagamento e non sarà cancellata automaticamente. Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}.">
+                            @csrf
+                            <label class="payment-table__check">
+                                <input type="checkbox" name="confirm_amount_reviewed" value="1" class="form-checkbox" required>
+                                <span>Confermo di aver verificato l’importo concordato</span>
+                            </label>
+                            <button type="submit" class="btn btn--primary btn--sm">Invia link di pagamento</button>
+                            <span class="booking-step__recipients">A: {{ $guestEmail }} · BCC: {{ $apartmentEmail }}</span>
+                        </form>
+                        @endif
+                    @elseif (!$approvedPaymentOffer || !$approvedPaymentOffer->sent_at)
+                        <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
+                              data-confirm-message="{{ $booking->confirmation_sent_at ? 'Email già inviata il '.$booking->confirmation_sent_at->format('d/m/Y H:i').'. Inviare di nuovo?' : 'Inviare l\'email di conferma prenotazione con le istruzioni di pagamento?' }} Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}; email operativa separata agli host keeper: {{ $hostKeeperSummary }}.">
+                            @csrf
+                            <button type="submit" class="btn btn--outline btn--sm">{{ $booking->confirmation_sent_at ? 'Invia di nuovo' : 'Conferma prenotazione' }}</button>
+                            <span class="booking-step__recipients">A: {{ $guestEmail }} · BCC: {{ $apartmentEmail }} · Host keeper: {{ $hostKeeperSummary }}</span>
+                        </form>
+                        <div class="booking-step__previews">
+                            <a href="{{ route('admin.bookings.email-preview', [$booking, 'confirmation']) }}" target="_blank" rel="noopener" class="booking-preview-link">Anteprima cliente</a>
+                            <a href="{{ route('admin.bookings.email-preview', [$booking, 'host-keeper']) }}" target="_blank" rel="noopener" class="booking-preview-link">Anteprima host keeper</a>
+                        </div>
+                    @endif
                     </div>
                 </div>
 

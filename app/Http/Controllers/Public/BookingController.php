@@ -12,6 +12,7 @@ use App\Models\BookingRequest;
 use App\Models\Setting;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
+use App\Services\Payments\PaymentPolicySettings;
 use App\Services\PricingQuoteService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -96,6 +97,7 @@ class BookingController extends Controller
         PricingQuoteService $pricingQuoteService,
         AvailabilityService $availabilityService,
         AvailabilityLockService $availabilityLockService,
+        PaymentPolicySettings $paymentPolicySettings,
     ): RedirectResponse|JsonResponse {
         // Honeypot: bots fill hidden fields that humans never see
         if ($request->filled('website')) {
@@ -178,6 +180,7 @@ class BookingController extends Controller
             $request,
             $parkingRequested,
             $quote,
+            $paymentPolicySettings,
         ): ?BookingRequest {
             if (! $availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
                 return null;
@@ -198,6 +201,7 @@ class BookingController extends Controller
                 'message' => $data['message'] ?? null,
                 'newsletter' => (bool) ($data['newsletter'] ?? false),
                 'terms_accepted_at' => now(),
+                'stripe_payment_eligible' => $paymentPolicySettings->current()['enabled'],
                 'ip_address' => $request->ip(),
                 'user_agent' => substr((string) $request->userAgent(), 0, 255),
                 'locale' => app()->getLocale(),

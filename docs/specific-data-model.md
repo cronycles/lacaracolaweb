@@ -196,6 +196,7 @@ Public "availability request" submissions (direct/private booking leads), kept a
 | `ip_address`         | VARCHAR(45)      | Requester IP address at submission time (nullable) |
 | `user_agent`         | VARCHAR(255)     | Requester user agent at submission time (nullable) |
 | `locale`             | VARCHAR(5)       | Locale captured at submission time (nullable, e.g. `it`/`en`/`fr`/`de`) |
+| `stripe_payment_eligible` | BOOLEAN | Snapshot that Stripe was enabled when the request was submitted (default false) |
 | `declined_at`        | TIMESTAMP        | When the owner declined the request without creating a booking (nullable) |
 | `created_at`         | TIMESTAMP        |                                                     |
 | `updated_at`         | TIMESTAMP        |                                                     |
@@ -203,6 +204,7 @@ Public "availability request" submissions (direct/private booking leads), kept a
 **Notes:**
 
 - `ip_address`/`user_agent` are stored solely as proof of legal consent for direct/private bookings; treat as personal data under GDPR (same handling as other guest data in this app).
+- `stripe_payment_eligible` prevents later activation from changing the payment path of requests submitted before Stripe was enabled; it is set at request submission and copied into the approved-request offer flow only after owner approval.
 - Not soft-deleted; these are lightweight lead records, not reservations.
 - "Pending" (awaiting owner action) means `declined_at IS NULL` AND no linked `Booking` exists (`BookingRequest::scopePending()`), **counting soft-deleted bookings as still existing** (relation query uses `withTrashed()`) — otherwise deleting the linked `Booking` later would resurrect an already-confirmed request into the queue. Declining keeps the row (and its consent proof) but removes it from the admin queue instead of deleting it.
 - `first_name`/`last_name` are passed as-is (no string splitting/guessing) into `BookingCreationService::findOrCreatePerson()` when the request is confirmed, mirroring `people.first_name`/`last_name`.

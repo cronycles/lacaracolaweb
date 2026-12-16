@@ -7,6 +7,7 @@ namespace App\Services\Payments;
 use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
+use App\Models\BookingRequest;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentEventInbox;
 use App\Models\PaymentOffer;
@@ -186,6 +187,146 @@ class PaymentOfferService
             $offer->update(['availability_block_id' => $block->id]);
 
             return ['offer' => $offer->fresh(), 'token' => $token];
+        });
+    }
+
+    /**
+     * Create the first approved-request offer from the owner's reviewed booking total.
+     *
+     * @return array{offer: PaymentOffer, token: string}
+     */
+    public function createApprovedOffer(Booking $booking): array
+    {
+        if (! $this->paymentPolicySettings->current()['enabled']) {
+            throw new LogicException('Stripe payments are not enabled.');
+        }
+
+        return $this->availabilityLockService->synchronize(function () use ($booking): array {
+            $booking = Booking::query()->whereKey($booking->id)->lockForUpdate()->firstOrFail();
+            $booking->loadMissing('person');
+            $request = $booking->booking_request_id === null
+                ? null
+                : BookingRequest::query()->whereKey($booking->booking_request_id)->lockForUpdate()->first();
+
+            if (
+                $request === null
+                || ! $request->stripe_payment_eligible
+                || $booking->source !== 'direct'
+                || $booking->canceled_at !== null
+                || $booking->income_paid
+                || $booking->confirmation_sent_at !== null
+            ) {
+                throw new LogicException('This booking is not eligible for an approved-request Stripe offer.');
+            }
+
+            $amountCents = $this->amountToCents($booking->income_amount);
+            if ($amountCents === null || $amountCents <= 0) {
+                throw ValidationException::withMessages([
+                    'income_amount' => 'Inserisci un importo della prenotazione maggiore di zero prima di inviare il link.',
+                ]);
+            }
+
+            $existingOffers = PaymentOffer::query()
+                ->where('booking_id', $booking->id)
+                ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($existingOffers as $existingOffer) {
+                if ($existingOffer->sent_at !== null || $existingOffer->attempts()->exists()) {
+                    throw new LogicException('An approved-request payment offer has already been sent.');
+                }
+
+                $existingOffer->update([
+                    'state' => PaymentOffer::STATE_CANCELLED,
+                    'revoked_at' => now(),
+                ]);
+            }
+
+            $policy = $this->paymentPolicySettings->snapshot();
+            $locale = in_array($request->locale, (array) config('routes.locales', []), true)
+                ? $request->locale
+                : 'it';
+            $token = Str::random(64);
+            $offer = PaymentOffer::create([
+                'booking_id' => $booking->id,
+                'booking_request_id' => $request->id,
+                'flow' => PaymentOffer::FLOW_APPROVED_REQUEST,
+                'state' => PaymentOffer::STATE_OPEN,
+                'public_token_hash' => hash('sha256', $token),
+                'idempotency_key' => (string) Str::uuid(),
+                'checkin' => $booking->checkin,
+                'checkout' => $booking->checkout,
+                'amount_cents' => $amountCents,
+                'currency' => 'EUR',
+                'locale' => $locale,
+                'guest_snapshot' => [
+                    'first_name' => $request->first_name,
+                    'last_name' => $request->last_name,
+                    'email' => $booking->person?->email ?: $request->email,
+                    'phone' => $booking->person?->phone ?: $request->phone,
+                    'adults' => $booking->adults,
+                    'children' => $booking->children,
+                    'babies' => $booking->babies,
+                    'pets' => $booking->pets,
+                    'parking_requested' => $request->parking_requested,
+                ],
+                'price_snapshot' => [
+                    'amount_cents' => $amountCents,
+                    'cleaning_cents' => $this->amountToCents($booking->cleaning_amount),
+                    'linen_cents' => $this->amountToCents($booking->linen_amount),
+                    'parking_cents' => $this->amountToCents($booking->parking_amount),
+                    'income_includes_cleaning' => $booking->income_includes_cleaning,
+                    'income_includes_linen' => $booking->income_includes_linen,
+                    'income_includes_parking' => $booking->income_includes_parking,
+                    'reviewed_at' => now()->toIso8601String(),
+                ],
+                'policy_snapshot' => $policy,
+                'terms_snapshot' => $this->termsSnapshot($locale),
+                'consented_at' => $request->terms_accepted_at,
+                'consent_ip_address' => $request->ip_address,
+                'consent_user_agent' => $request->user_agent,
+            ]);
+
+            return ['offer' => $offer->fresh(['booking.person', 'booking.bookingRequest']), 'token' => $token];
+        });
+    }
+
+    public function markApprovedOfferSent(int $offerId, Carbon $sentAt): PaymentOffer
+    {
+        return $this->availabilityLockService->synchronize(function () use ($offerId, $sentAt): PaymentOffer {
+            $offer = PaymentOffer::query()->whereKey($offerId)->lockForUpdate()->firstOrFail();
+
+            if (
+                $offer->flow !== PaymentOffer::FLOW_APPROVED_REQUEST
+                || $offer->state !== PaymentOffer::STATE_OPEN
+                || $offer->sent_at !== null
+                || $offer->revoked_at !== null
+                || $offer->attempts()->exists()
+            ) {
+                throw new LogicException('This approved-request offer cannot be marked as sent.');
+            }
+
+            $booking = $offer->booking()->lockForUpdate()->first();
+            if (
+                $booking === null
+                || $booking->canceled_at !== null
+                || $booking->income_paid
+                || ! $this->matchesCurrentBooking($offer)
+                || $booking->confirmation_sent_at !== null
+            ) {
+                throw new LogicException('The approved booking changed before its payment offer could be sent.');
+            }
+
+            $offer->update([
+                'sent_at' => $sentAt,
+                'indicative_deadline_at' => $sentAt->copy()->addHours(
+                    (int) ($offer->policy_snapshot['approved_payment_period_hours'] ?? 48),
+                ),
+            ]);
+            $booking->update(['confirmation_sent_at' => $sentAt]);
+
+            return $offer->fresh();
         });
     }
 
