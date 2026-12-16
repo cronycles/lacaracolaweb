@@ -347,16 +347,21 @@ class PaymentReconciliationTest extends TestCase
     public function test_admin_cancels_an_approved_booking_after_stripe_confirms_session_expiry(): void
     {
         [$offer, $attempt] = $this->approvedOffer();
+        Mail::fake();
         $this->seed([PermissionSeeder::class, RoleSeeder::class]);
         $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
 
         $this->actingAs($admin)
             ->get(route('admin.bookings.edit', $offer->booking))
-            ->assertOk();
+            ->assertOk()
+            ->assertSee('Nessuna email automatica all’ospite')
+            ->assertSee('contattalo manualmente');
 
         $this->actingAs($admin)
             ->patch(route('admin.bookings.cancel', $offer->booking))
             ->assertSessionHas('success');
+
+        Mail::assertNothingSent();
 
         $this->assertSame([$attempt->id], $this->gateway->expired);
         $this->assertNotNull($offer->booking->fresh()->canceled_at);
@@ -431,6 +436,7 @@ class PaymentReconciliationTest extends TestCase
         $token = Str::random(64);
         $offer->update(['public_token_hash' => hash('sha256', $token)]);
         $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::PROCESSING;
+        Mail::fake();
         $this->seed([PermissionSeeder::class, RoleSeeder::class]);
         $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
 
@@ -441,7 +447,9 @@ class PaymentReconciliationTest extends TestCase
         $this->get(route('admin.bookings.edit', $offer->booking))
             ->assertOk()
             ->assertSee('Confermo: cancella nonostante il rischio Stripe')
-            ->assertSee('effettuare manualmente il rimborso');
+            ->assertSee('effettuare manualmente il rimborso')
+            ->assertSee('Nessuna email automatica all’ospite')
+            ->assertSee('contattalo manualmente');
 
         $this->patch(route('admin.bookings.cancel', $offer->booking), ['confirm_payment_risk' => '1'])
             ->assertSessionHas('warning');
@@ -454,8 +462,8 @@ class PaymentReconciliationTest extends TestCase
         $this->assertTrue($offer->fresh()->cancellation_snapshot['risk_confirmed']);
         $this->assertTrue($offer->fresh()->cancellation_snapshot['risk_remains']);
         $this->assertSame('processing', $offer->fresh()->cancellation_snapshot['attempts'][0]['provider_status']);
+        Mail::assertNothingSent();
 
-        Mail::fake();
         $this->gateway->snapshots[$attempt->id] = $this->snapshot($attempt, PaymentStatus::SUCCEEDED);
         $this->artisan('payments:reconcile')->assertSuccessful();
 
