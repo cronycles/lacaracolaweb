@@ -10,6 +10,7 @@ use App\Mail\BookingConfirmedMail;
 use App\Mail\BookingHostKeeperMail;
 use App\Models\Booking;
 use App\Models\BookingRequest;
+use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Models\Person;
 use App\Models\Role;
@@ -275,6 +276,47 @@ class ApprovedRequestStripePaymentTest extends TestCase
         $this->assertDatabaseCount('payment_offers', 1);
         $this->assertSame(PaymentOffer::STATE_PROCESSING, $offer->fresh()->state);
         Mail::assertSent(ApprovedBookingPaymentLinkMail::class, 1);
+    }
+
+    public function test_in_flight_payment_offer_survives_booking_mode_change(): void
+    {
+        Mail::fake();
+        $booking = $this->approveRequest();
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertRedirect();
+
+        $mail = Mail::sent(ApprovedBookingPaymentLinkMail::class)->first();
+        $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $mail);
+        $token = $this->paymentToken($mail->paymentUrl);
+
+        $this->postJson(route('it.payment.session', ['token' => $token]))
+            ->assertOk()
+            ->assertJson(['status' => 'ready']);
+
+        $offer = $booking->paymentOffers()->firstOrFail();
+        $attempt = PaymentAttempt::query()->where('payment_offer_id', $offer->id)->firstOrFail();
+        $offerState = $offer->fresh()->state;
+        $attemptState = $attempt->fresh()->state;
+        $sessionId = $attempt->provider_checkout_session_id;
+        $this->assertNotNull($sessionId);
+
+        $this->actingAs($this->admin)
+            ->put(route('admin.settings.update'), [
+                'booking_mode' => 'external',
+                'booking_external_url' => 'https://booking.example.test/apartment',
+            ])
+            ->assertRedirect();
+
+        $this->assertSame($offerState, $offer->fresh()->state);
+        $this->assertSame($attemptState, $attempt->fresh()->state);
+        $this->assertSame($attempt->id, $offer->attempts()->firstOrFail()->id);
+        $this->assertSame($sessionId, $attempt->fresh()->provider_checkout_session_id);
+        $this->postJson(route('it.payment.session', ['token' => $token]))
+            ->assertOk()
+            ->assertJson(['status' => 'ready']);
+        $this->assertDatabaseCount('payment_attempts', 1);
     }
 
     public function test_ambiguous_mail_failure_leaves_no_payable_link_and_retry_revokes_the_old_token(): void

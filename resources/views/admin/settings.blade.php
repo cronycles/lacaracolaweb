@@ -49,7 +49,7 @@
                         </span>
                     </label>
 
-                    <label style="display:flex;align-items:flex-start;gap:.75rem;padding:.85rem 1rem;border:2px solid {{ old('booking_mode', $bookingMode) === 'external' ? '#30596C' : '#dde3e8' }};border-radius:8px;cursor:pointer"
+                    <label style="display:flex;align-items:flex-start;gap:.75rem;padding:.85rem 1rem;border:2px solid {{ old('booking_mode', $bookingMode) === 'external' ? '#30596C' : '#dde3e8' }};border-radius:8px;cursor:pointer;margin-bottom:.75rem"
                            id="lbl-external">
                         <input type="radio" name="booking_mode" value="external"
                                {{ old('booking_mode', $bookingMode) === 'external' ? 'checked' : '' }}
@@ -58,6 +58,21 @@
                         <span>
                             <strong style="display:block;font-size:.9rem">Link esterno (Airbnb / Booking / Interhome)</strong>
                             <span style="font-size:.8rem;color:#6b7f89">I visitatori vengono indirizzati a una piattaforma esterna per prenotare.</span>
+                        </span>
+                    </label>
+
+                    <label style="display:flex;align-items:flex-start;gap:.75rem;padding:.85rem 1rem;border:2px solid {{ old('booking_mode', $bookingMode) === 'direct' ? '#30596C' : '#dde3e8' }};border-radius:8px;cursor:{{ $directBookingModeReady ? 'pointer' : 'not-allowed' }}"
+                           id="lbl-direct">
+                        <input type="radio" name="booking_mode" value="direct"
+                               {{ old('booking_mode', $bookingMode) === 'direct' ? 'checked' : '' }}
+                               @disabled(! $directBookingModeReady)
+                               style="margin-top:3px;accent-color:#30596C"
+                               onchange="syncMode(this)">
+                        <span>
+                            <strong style="display:block;font-size:.9rem">Prenotazione diretta con Stripe</strong>
+                            <span style="font-size:.8rem;color:#6b7f89">
+                                {{ $directBookingModeReady ? 'I visitatori pagano online e la prenotazione viene confermata dopo la verifica del pagamento.' : 'Disponibile solo con Stripe attivo e configurazione server pronta.' }}
+                            </span>
                         </span>
                     </label>
                 </div>
@@ -423,8 +438,9 @@
         function syncMode(radio) {
             const isExternal = radio.value === 'external';
             document.getElementById('external-url-group').style.display = isExternal ? '' : 'none';
-            document.getElementById('lbl-form').style.borderColor     = isExternal ? '#dde3e8' : '#30596C';
-            document.getElementById('lbl-external').style.borderColor = isExternal ? '#30596C' : '#dde3e8';
+            for (const mode of ['form', 'external', 'direct']) {
+                document.getElementById(`lbl-${mode}`).style.borderColor = radio.value === mode ? '#30596C' : '#dde3e8';
+            }
         }
 
         function copyCalendarExportUrl(button) {

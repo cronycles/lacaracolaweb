@@ -171,7 +171,7 @@ Example: the tax-declaration flag defaults below used to live only in `BookingCo
 - Public check-in lead time comes from `apartment.booking.min_booking_lead_days`
   (default 7) and is enforced on both quote and availability request endpoints.
 - `settings` DB only for:
-  - `booking_mode`
+  - `booking_mode` (`form`, `external`, or `direct`); direct mode requires Stripe activation and matching environment credentials, and changing modes does not alter existing payment offers or attempts
   - `booking_external_url`
   - `pricing_tax_rate`, `pricing_tax_gross_up_items`, `pricing_commission_airbnb`, `pricing_commission_booking`, `pricing_commission_hometogo`, `pricing_weekly_discount_percent`, `pricing_monthly_discount_percent`, `pricing_cleaning_fee`, `pricing_linen_fee_per_person`, `pricing_min_nights`, `pricing_portal_cleaning_fee`, `pricing_portal_amortization_nights`, `pricing_extra_guest_fee`, `pricing_portal_extra_margin_percent`
   - `stripe_enabled`, `stripe_approved_payment_period_hours`, `stripe_direct_hold_minutes`, `stripe_processing_alert_minutes`, `stripe_free_cancellation_days`
@@ -185,6 +185,7 @@ Example: the tax-declaration flag defaults below used to live only in `BookingCo
 ## Booking payment foundation
 - `PaymentPolicySettings` resolves non-secret policy values from `settings` with `config/apartment.php` defaults and supplies a policy snapshot. Admin updates use the `manage_settings` route permission, validate bounded values, and leave activation off unless explicitly enabled.
 - The activation form rejects missing/mismatched test/live API keys, a missing webhook secret, or a non-HTTPS `APP_URL`; key values are never rendered. Webhook reachability, wallet/domain registration, scheduler, and account eligibility still require isolated staging verification before live activation.
+- The booking-mode form offers `form`, `external`, and `direct`; direct selection is rejected unless Stripe is enabled and its environment configuration passes the activation readiness check. Mode changes do not mutate offers or attempts, so previously sent payment links remain tied to their saved flow.
 - `payment_offers` stores the hashed public token and guest/terms/policy/price snapshot. `indicative_deadline_at` is distinct from the direct-only `hold_expires_at`: passing the approved-offer indicator never cancels a booking or releases its dates.
 - `PaymentOfferService` owns offer/attempt transitions, including direct hold creation, safe cancellation/expiry, and idempotent verified conversion. Direct prices are recalculated server-side and the complete cents breakdown and localized terms content/hash are stored in the offer before checkout; client-submitted prices are ignored.
 - `payment_attempts` preserves provider checkout/payment IDs, verified fee/net cents, and state history. Provider errors without a webhook inbox record are retained in `provider_snapshot` until a successful retry; inbox-backed errors remain on the inbox event.

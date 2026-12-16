@@ -41,6 +41,8 @@ class SettingsController extends Controller
     public function index(PaymentPolicySettings $paymentPolicy): View
     {
         $this->authorizeExternalCalendars();
+        $paymentSettings = $paymentPolicy->current();
+        $stripeCredentialsReady = $this->stripeCredentialsReady();
 
         return view('admin.settings', [
             'bookingMode' => Setting::get('booking_mode', 'form'),
@@ -52,18 +54,19 @@ class SettingsController extends Controller
             'calendarProviders' => $this->calendarProviders(),
             'calendarExportUrl' => route('calendar.export.tokenized', ['token' => config('apartment.calendar.export_token')]),
             'pricingSettings' => $this->pricingSettings(),
-            'paymentSettings' => $paymentPolicy->current(),
-            'stripeCredentialsReady' => $this->stripeCredentialsReady(),
+            'paymentSettings' => $paymentSettings,
+            'stripeCredentialsReady' => $stripeCredentialsReady,
+            'directBookingModeReady' => $paymentSettings['enabled'] && $stripeCredentialsReady,
         ]);
     }
 
     /** Persist the settings. */
-    public function update(Request $request): RedirectResponse
+    public function update(Request $request, PaymentPolicySettings $paymentPolicy): RedirectResponse
     {
         $this->authorizeExternalCalendars();
 
         $data = $request->validate([
-            'booking_mode' => ['required', Rule::in(['form', 'external'])],
+            'booking_mode' => ['required', Rule::in(['form', 'external', 'direct'])],
             'booking_external_url' => [
                 'nullable',
                 'url',
@@ -72,8 +75,17 @@ class SettingsController extends Controller
             ],
         ]);
 
+        if ($data['booking_mode'] === 'direct' && ! $this->directBookingModeReady($paymentPolicy)) {
+            return back()->withInput()->withErrors([
+                'booking_mode' => 'Per attivare la prenotazione diretta, abilita Stripe e configura chiavi coerenti, segreto webhook e URL HTTPS nell’ambiente.',
+            ]);
+        }
+
         Setting::set('booking_mode', $data['booking_mode']);
-        Setting::set('booking_external_url', $data['booking_external_url'] ?? '');
+
+        if ($data['booking_mode'] === 'external') {
+            Setting::set('booking_external_url', $data['booking_external_url']);
+        }
 
         return back()->with('success', 'Impostazioni salvate con successo.');
     }
@@ -87,6 +99,12 @@ class SettingsController extends Controller
             'stripe_processing_alert_minutes' => ['required', 'integer', 'min:1', 'max:1440'],
             'stripe_free_cancellation_days' => ['required', 'integer', 'min:0', 'max:365'],
         ]);
+
+        if (! (bool) $data['stripe_enabled'] && Setting::get('booking_mode', 'form') === 'direct') {
+            return back()->withInput()->withErrors([
+                'stripe_enabled' => 'Prima seleziona la modalità richiesta o link esterno; le offerte Stripe già inviate resteranno valide.',
+            ]);
+        }
 
         if ((bool) $data['stripe_enabled'] && ! $this->stripeCredentialsReady()) {
             return back()->withInput()->withErrors([
@@ -318,6 +336,11 @@ class SettingsController extends Controller
             && str_starts_with($secretKey, "sk_{$mode}_")
             && str_starts_with($webhookSecret, 'whsec_')
             && $scheme === 'https';
+    }
+
+    private function directBookingModeReady(PaymentPolicySettings $paymentPolicy): bool
+    {
+        return $paymentPolicy->current()['enabled'] && $this->stripeCredentialsReady();
     }
 
     private function ensureKnownCalendarProvider(ExternalCalendarProvider $provider): void

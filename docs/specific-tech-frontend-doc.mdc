@@ -325,6 +325,14 @@ multiple included guests, the first is type `18` and the others are type `20`.
   / `.badge--unpaid` (amber, new profile will be created) color classes — no new badge
   variants introduced.
 
+## Admin booking-mode selector
+
+The admin settings page offers owner-approved requests (`form`), an external
+booking link, or direct Stripe booking. The direct option is disabled until
+Stripe is explicitly enabled and the server has matching environment
+credentials, webhook secret, and an HTTPS application URL. Switching modes
+does not invalidate existing payment offers.
+
 ## Admin: external calendars
 - `resources/views/admin/settings.blade.php` shows the token-protected site export URL with a copy action, plus fixed Airbnb, Booking.com, HomeToGo, and Google Calendar panels to `host_owner` and `super_admin` only. Each panel has iCalendar URL, enabled checkbox, manual sync button, status, attempt/success timestamps, current imported count, and last error.
 - `resources/views/admin/calendar.blade.php` loads eligible external events in the visible three-month window. Their day cells use `.cal-day--external`, a translucent teal striped treatment; the event list and native tooltip expose provider and normalized start/end dates. External rows are read-only and never render as local bookings or editable manual blocks.

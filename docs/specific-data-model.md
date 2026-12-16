@@ -483,7 +483,7 @@ Key-value store for dynamic runtime configuration. Persists admin-level preferen
 
 **Currently stored keys include:**
 
-- `booking_mode` (values: 'form' or 'external') — whether public booking request uses internal form or external link
+- `booking_mode` (values: 'form', 'external', or 'direct') — whether public booking uses owner-approved requests, an external link, or direct Stripe payment; direct requires Stripe to be enabled and configured
 - `booking_external_url` (values: URL string) — external booking platform URL when `booking_mode = 'external'`
 - `stripe_enabled` — explicit activation flag; defaults to false
 - `stripe_approved_payment_period_hours` — indicative approved-offer period, default 48 hours; never auto-cancels a booking

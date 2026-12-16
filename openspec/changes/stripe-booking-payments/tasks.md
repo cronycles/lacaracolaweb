@@ -35,7 +35,7 @@
 
 ## 5. Direct booking and public checkout
 
-- [ ] 5.1 Add the third authorized booking mode and readiness gate while preserving external and request modes and in-flight offers across mode changes; verify selection, disabled/not-ready errors and legacy behavior.
+- [x] 5.1 Add the third authorized booking mode and readiness gate while preserving external and request modes and in-flight offers across mode changes; verify selection, disabled/not-ready errors and legacy behavior.
 - [ ] 5.2 Integrate existing form, server quote and mandatory legal consent into direct payment, with 30-minute configurable holds and no booking when price or availability is absent; verify data validation, price tampering, occupancy, stay limits and concurrent dates.
 - [ ] 5.3 Build the localized, accessible, mobile-first embedded checkout and pending/success/failure states with cards, wallets and PayPal when supported; verify narrow mobile and desktop viewports, keyboard use, browser return, redirects, unavailable methods and no card details through the application.
 - [ ] 5.4 Offer a normal owner-approved request only on definite Stripe startup failure and explicit guest choice; verify revalidated availability/consent and no duplicate request where a payment outcome is uncertain.
