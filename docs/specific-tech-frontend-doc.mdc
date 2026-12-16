@@ -241,14 +241,28 @@ multiple included guests, the first is type `18` and the others are type `20`.
 
 # Important frontend contracts
 ## Public availability form
+- The shared form uses `booking.request` in owner-approved request mode and
+  `booking.direct` in direct Stripe mode. Direct mode keeps the same guest
+  fields and required legal-consent checkbox, changes the submit label and
+  explanatory note, and redirects to the private localized checkout page after
+  the server creates an offer.
 - Date picker minimum nights comes from `data-min-nights`.
 - Date picker minimum check-in notice comes from `data-min-booking-lead-days`.
 - Guest capacity is validated in the browser from `data-max-beds`: adults + children must fit, while infants and pets are excluded.
 - Occupied dates are received from backend via `data-unavailable-dates`.
 - AJAX quote:
   - endpoint: `POST /{locale}/{availability-slug}/quote`
-  - payload: `checkin`, `checkout`
+  - payload: `checkin`, `checkout`, total `guests`, and `parking_requested`
   - UI-consumed output: `available`, `total_cents` (house total), `parking_cents`, `parking_requested`, `message`
+- In direct mode the submit button stays disabled until consent is checked and a
+  current quote is available. An unavailable quote is shown as unavailable;
+  server-side submission independently rechecks stay length, price, capacity
+  and dates under the shared availability lock.
+- Direct submission endpoint: `POST /{locale}/{availability-slug}/direct-payment`.
+  The browser sends guest fields only; submitted prices are ignored. The JSON
+  response contains `redirect_url`, which the form follows to the private
+  checkout page. The owner-approved form continues to show its existing
+  in-place success state.
 - Public UI shows the house total separately from requested parking, which is payable locally on arrival.
 - A mandatory legal-consent checkbox (`accepted_terms`) sits right above the submit
   button, linking to the House Rules and Terms pages via `route_locale('rules')`

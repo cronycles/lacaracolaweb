@@ -12,6 +12,7 @@ use App\Models\BookingRequest;
 use App\Models\Setting;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
+use App\Services\Payments\PaymentOfferService;
 use App\Services\Payments\PaymentPolicySettings;
 use App\Services\PricingQuoteService;
 use Illuminate\Http\JsonResponse;
@@ -104,6 +105,10 @@ class BookingController extends Controller
             return $request->wantsJson()
                 ? response()->json(['success' => true])
                 : redirect()->route('booking.thanks');
+        }
+
+        if (Setting::get('booking_mode', 'form') === 'direct') {
+            abort(404);
         }
 
         $minBookingLeadDays = (int) config('apartment.booking.min_booking_lead_days', 0);
@@ -261,6 +266,46 @@ class BookingController extends Controller
         return $request->wantsJson()
             ? response()->json(['success' => true])
             : redirect()->route('booking.thanks');
+    }
+
+    public function startDirectPayment(
+        Request $request,
+        PaymentOfferService $paymentOfferService,
+        PaymentPolicySettings $paymentPolicySettings,
+    ): RedirectResponse|JsonResponse {
+        if ($request->filled('website')) {
+            $thanksUrl = route_locale('booking.thanks');
+
+            return $request->wantsJson()
+                ? $this->directPaymentJsonResponse($thanksUrl)
+                : redirect()->to($thanksUrl);
+        }
+
+        if (
+            Setting::get('booking_mode', 'form') !== 'direct'
+            || ! $paymentPolicySettings->current()['enabled']
+        ) {
+            abort(404);
+        }
+
+        $created = $paymentOfferService->createDirectOffer(
+            $request->all(),
+            $request->ip(),
+            $request->userAgent(),
+        );
+        $paymentUrl = route(app()->getLocale().'.payment.show', ['token' => $created['token']]);
+
+        return $request->wantsJson()
+            ? $this->directPaymentJsonResponse($paymentUrl)
+            : redirect()->to($paymentUrl);
+    }
+
+    private function directPaymentJsonResponse(string $redirectUrl): JsonResponse
+    {
+        return response()->json(['redirect_url' => $redirectUrl], 201)
+            ->header('Cache-Control', 'private, no-store, max-age=0')
+            ->header('Referrer-Policy', 'no-referrer')
+            ->header('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
 
     public function thanks(): View

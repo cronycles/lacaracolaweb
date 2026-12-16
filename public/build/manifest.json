@@ -8,7 +8,7 @@
     "name": "phone-prefix-select"
   },
   "resources/css/admin.css": {
-    "file": "assets/admin-BdQ6fa6V.css",
+    "file": "assets/admin-DE8ZViYY.css",
     "src": "resources/css/admin.css",
     "isEntry": true,
     "name": "admin",
@@ -67,7 +67,7 @@
     ]
   },
   "resources/ts/app.ts": {
-    "file": "assets/app-sFQtVuhB.js",
+    "file": "assets/app-iPNtNdMC.js",
     "name": "app",
     "src": "resources/ts/app.ts",
     "isEntry": true,

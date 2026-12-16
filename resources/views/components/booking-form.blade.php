@@ -10,10 +10,12 @@
 </div>
 
 @php($minNights = (int) \App\Models\Setting::get('pricing_min_nights', (string) config('apartment.booking.min_nights', 3)))
+@php($isDirectPayment = ($bookingMode ?? 'form') === 'direct')
 <form id="booking-form"
       method="POST"
-      action="{{ route_locale('booking.request') }}"
+      action="{{ route_locale($isDirectPayment ? 'booking.direct' : 'booking.request') }}"
       class="booking-form"
+    data-direct-payment="{{ $isDirectPayment ? 'true' : 'false' }}"
     data-quote-url="{{ route_locale('booking.quote') }}"
     data-locale="{{ app()->getLocale() }}"
       data-min-nights="{{ $minNights }}"
@@ -24,6 +26,7 @@
       data-error-min-nights="{{ __('app.error_min_nights', ['nights' => $minNights]) }}"
     data-error-max-guests="{{ __('app.error_max_guests', ['guests' => config('apartment.specs.beds', 6)]) }}"
       data-error-server="{{ __('app.error_server') }}"
+      data-price-unavailable="{{ __('app.booking_price_unavailable') }}"
       data-label-loading="{{ __('app.booking_loading') }}"
     data-price-loading="{{ __('app.booking_price_loading') }}"
     data-parking-price-label="{{ __('app.booking_parking_price') }}"
@@ -190,8 +193,8 @@
     </div>
 
     <button type="submit" class="btn btn--primary booking-form__submit" disabled>
-        {{ __('app.booking_submit') }}
+        {{ __($isDirectPayment ? 'app.booking_direct_submit' : 'app.booking_submit') }}
     </button>
 
-    <p class="booking-form__note">{{ __('app.booking_note') }}</p>
+    <p class="booking-form__note">{{ __($isDirectPayment ? 'app.booking_direct_note' : 'app.booking_note') }}</p>
 </form>

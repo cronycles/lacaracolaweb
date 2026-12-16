@@ -74,7 +74,14 @@ Data model: [Specific Data Model](./specific-data-model.md).
 ## Critical operational endpoints
 - Public quote endpoint: `POST /{locale}/{availability-slug}/quote`
   - valid input: `checkin`, `checkout`
-  - JSON output: `available`, `total_cents` (house total, excluding parking), `parking_cents` (payable locally when requested) plus technical breakdown
+  - JSON output: `available`, `nights`, `guests`, `total_cents` (house total, excluding parking), `parking_requested`, `parking_cents` (payable locally when requested), and `message`
+- Direct payment form endpoint: `POST /{locale}/{availability-slug}/direct-payment`
+  - localized booking-form submission; throttled to 10 requests per minute
+  - accepts JSON and normal form submissions, and is available only while `booking_mode=direct` and Stripe is enabled
+  - validates guest data, mandatory consent, capacity and stay limits; recalculates the price server-side and ignores submitted amounts
+  - acquires the shared availability lock, rechecks dates, then creates a hashed-token `PaymentOffer` and `pending_payment` hold using the configured duration (30 minutes by default); it creates no `BookingRequest`, `Booking`, or payment attempt at this stage
+  - JSON response is `201` with a private checkout `redirect_url` and `no-store`/`no-referrer` headers; a normal form submit redirects to the localized checkout page
+- The legacy availability request endpoint returns 404 while direct mode is active, so clients cannot bypass the selected payment flow by posting to the owner-approved request route.
 - Availability request endpoint: `POST /{locale}/{availability-slug}`
   - supports JSON and form submit
   - requires `accepted_terms` (House Rules + Short-Term Tourist Lease Agreement consent); validated server-side even though the submit button is also disabled client-side until checked

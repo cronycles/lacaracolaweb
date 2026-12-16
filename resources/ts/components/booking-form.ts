@@ -12,6 +12,7 @@ interface ApiResponse {
     success?: boolean;
     errors?: ValidationErrors;
     message?: string;
+    redirect_url?: string;
 }
 
 interface QuoteResponse {
@@ -40,6 +41,9 @@ export function initBookingForm(): void {
     const MIN_NIGHTS = parseInt(form.dataset['minNights'] ?? '3', 10);
     const MIN_BOOKING_LEAD_DAYS = parseInt(form.dataset['minBookingLeadDays'] ?? '0', 10);
     const MAX_BEDS = parseInt(form.dataset['maxBeds'] ?? '6', 10);
+    const directPayment = form.dataset['directPayment'] === 'true';
+    let hasAvailableQuote = !directPayment;
+    let quoteRequestId = 0;
     const parkingCheckbox = form.querySelector<HTMLInputElement>('[name="parking_requested"]');
     const parkingPriceEl = form.querySelector<HTMLElement>('[data-parking-price]');
     const parkingFeeCents = parseInt(form.dataset['parkingFeeCents'] ?? '0', 10);
@@ -133,7 +137,7 @@ export function initBookingForm(): void {
 
     const updateSubmitAvailability = (): void => {
         if (submitBtn && termsCheckbox) {
-            submitBtn.disabled = !termsCheckbox.checked;
+            submitBtn.disabled = !termsCheckbox.checked || (directPayment && !hasAvailableQuote);
         }
     };
 
@@ -174,6 +178,12 @@ export function initBookingForm(): void {
     };
 
     const fetchPriceQuote = (): void => {
+        const requestId = ++quoteRequestId;
+        if (directPayment) {
+            hasAvailableQuote = false;
+            updateSubmitAvailability();
+        }
+
         if (!checkin?.value || !checkout?.value || !validateDates()) {
             hidePrice();
             return;
@@ -206,14 +216,19 @@ export function initBookingForm(): void {
             body: payload,
         })
             .then(async (response) => {
+                if (requestId !== quoteRequestId) return;
                 if (!response.ok) {
                     hidePrice();
                     return;
                 }
 
                 const data = await response.json() as QuoteResponse;
+                if (requestId !== quoteRequestId) return;
                 if (!data.available || typeof data.total_cents !== 'number') {
                     hidePrice();
+                    if (directPayment) {
+                        showPriceMessage(form.dataset['priceUnavailable'] ?? 'Price unavailable', data.message);
+                    }
                     return;
                 }
 
@@ -225,8 +240,13 @@ export function initBookingForm(): void {
                     parkingTotalDetail.textContent = parkingTotalLabel.replace(':price', formatCurrency(data.parking_cents));
                 }
                 showPriceMessage(formatCurrency(data.total_cents), detail);
+                if (directPayment) {
+                    hasAvailableQuote = true;
+                    updateSubmitAvailability();
+                }
             })
             .catch(() => {
+                if (requestId !== quoteRequestId) return;
                 hidePrice();
             });
     };
@@ -235,6 +255,11 @@ export function initBookingForm(): void {
     const scheduleQuote = (): void => {
         if (quoteTimer !== null) {
             window.clearTimeout(quoteTimer);
+        }
+        if (directPayment) {
+            quoteRequestId++;
+            hasAvailableQuote = false;
+            updateSubmitAvailability();
         }
 
         quoteTimer = window.setTimeout(fetchPriceQuote, 200);
@@ -344,6 +369,15 @@ export function initBookingForm(): void {
         })
             .then(async (response) => {
                 if (response.ok) {
+                    if (directPayment) {
+                        const data: ApiResponse = await response.json();
+                        if (data.redirect_url) {
+                            window.location.assign(data.redirect_url);
+                            return;
+                        }
+                        setFieldError('_form', form.dataset['errorServer'] ?? 'An error occurred. Please try again.');
+                        return;
+                    }
                     showSuccess();
                     return;
                 }

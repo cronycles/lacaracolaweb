@@ -61,6 +61,9 @@ foreach ($locales as $locale) {
         // Booking availability request (flow B)
         Route::post('/'.$slug['availability'], [BookingController::class, 'requestAvailability'])->name('booking.request');
         Route::post('/'.$slug['availability'].'/quote', [BookingController::class, 'quote'])->name('booking.quote');
+        Route::post('/'.$slug['availability'].'/direct-payment', [BookingController::class, 'startDirectPayment'])
+            ->middleware('throttle:10,1')
+            ->name('booking.direct');
         Route::get('/'.$slug['thanks'], [BookingController::class, 'thanks'])->name('booking.thanks');
 
         Route::get('/'.$slug['payment'].'/{token}', [PaymentCheckoutController::class, 'show'])

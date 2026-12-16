@@ -12,12 +12,14 @@ use App\Models\PaymentAttempt;
 use App\Models\PaymentEventInbox;
 use App\Models\PaymentNotificationOutbox;
 use App\Models\PaymentOffer;
+use App\Models\Setting;
 use App\Models\User;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\BookingCreationService;
 use App\Services\PricingQuoteService;
 use Carbon\Carbon;
+use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
@@ -108,6 +110,27 @@ class PaymentOfferService
 
             if (! $policy['enabled']) {
                 throw new LogicException('Direct Stripe payments are not enabled.');
+            }
+
+            $checkin = new DateTimeImmutable($data['checkin']);
+            $checkout = new DateTimeImmutable($data['checkout']);
+            $nights = (int) $checkin->diff($checkout)->days;
+            $minNights = (int) Setting::get(
+                'pricing_min_nights',
+                (string) config('apartment.booking.min_nights', 3),
+            );
+            $maxNights = (int) config('apartment.booking.max_nights', 28);
+
+            if ($nights < $minNights) {
+                throw ValidationException::withMessages([
+                    'checkout' => __('app.error_min_nights', ['nights' => $minNights]),
+                ]);
+            }
+
+            if ($nights > $maxNights) {
+                throw ValidationException::withMessages([
+                    'checkout' => __('app.error_max_nights', ['nights' => $maxNights]),
+                ]);
             }
 
             if (! $this->availabilityService->isAvailable($data['checkin'], $data['checkout'])) {

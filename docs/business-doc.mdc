@@ -12,17 +12,24 @@ alwaysApply: true
 - Reviews use a 1-10 guest rating and can show separate optional answers for
   what the guest liked and did not like, so positive and negative feedback stay
   easy to scan independently.
-- Availability request supports two admin-selectable modes:
-    - Internal form mode.
+- Booking entry supports three admin-selectable modes:
+    - Internal owner-approved request form.
     - External link mode (external platform URL).
+    - Direct Stripe payment, available only when Stripe is activated and ready.
 - The homepage "why book direct" trust-badges section (best price, direct host
-  contact, transparent costs, secure booking) only shows in internal form mode
-  — it is hidden when the external-link mode is active, since those claims
-  don't apply to a redirect to a third-party booking platform.
+  contact, transparent costs, secure booking) shows for either internal
+  booking mode — it is hidden when the external-link mode is active, since
+  those claims don't apply to a redirect to a third-party booking platform.
 - The homepage pain-point reassurance section (private paid parking, free
   WiFi, proximity to beach/station, ceiling fans/mosquito nets for heat
   comfort — no A/C mentioned anywhere, the apartment doesn't have it) is
   always shown, regardless of booking mode.
+- Direct payment reuses the public booking form and server-side quote. The
+  server revalidates guest data, consent, stay limits, price and availability,
+  then creates a private payment offer and a configurable temporary hold
+  (30 minutes by default), not a booking request or confirmed booking. A
+  booking is created only after payment is verified; dates without a valid
+  price or available dates cannot proceed to checkout.
 
 ### Availability form (form mode)
 - The calendar shows occupied days and makes them non-selectable.
