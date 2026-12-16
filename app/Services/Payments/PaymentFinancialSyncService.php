@@ -125,6 +125,7 @@ class PaymentFinancialSyncService
             }
 
             $providerSnapshot = $attempt->provider_snapshot ?? [];
+            unset($providerSnapshot['financial_reconciliation_error']);
             $providerSnapshot['stripe_charge_id'] = $snapshot->chargeId;
             $providerSnapshot['financial_checked_at'] = now()->toIso8601String();
             $providerSnapshot['financial_sync_attempted_at'] = now()->toIso8601String();
@@ -310,8 +311,17 @@ class PaymentFinancialSyncService
                 'last_error' => $reason,
             ]);
         }
+        $inboxNeedsReview = $inbox !== null && in_array($inbox->state, ['received', 'review'], true);
         $providerSnapshot = $attempt->provider_snapshot ?? [];
         $providerSnapshot['financial_sync_attempted_at'] = now()->toIso8601String();
+        if (! $inboxNeedsReview) {
+            $providerSnapshot['financial_reconciliation_error'] = [
+                'code' => $reason,
+                'at' => now()->toIso8601String(),
+            ];
+        } else {
+            unset($providerSnapshot['financial_reconciliation_error']);
+        }
         $attempt->update([
             'last_reconciled_at' => now(),
             'provider_snapshot' => $providerSnapshot,

@@ -163,11 +163,14 @@ class PaymentReconciliationService
                 return;
             }
 
+            $providerSnapshot = $attempt->provider_snapshot ?? [];
+            unset($providerSnapshot['reconciliation_error']);
             $attempt->update([
                 'provider_checkout_session_id' => $snapshot->sessionId,
                 'provider_payment_id' => $snapshot->paymentId,
                 'checkout_expires_at' => $snapshot->expiresAt ?? $attempt->checkout_expires_at,
                 'last_reconciled_at' => now(),
+                'provider_snapshot' => $providerSnapshot,
             ]);
 
             if ($event !== null) {
@@ -316,16 +319,27 @@ class PaymentReconciliationService
             $lockedInbox = $inbox === null
                 ? null
                 : PaymentEventInbox::query()->whereKey($inbox->id)->lockForUpdate()->firstOrFail();
-            if ($lockedInbox === null || in_array($lockedInbox->state, ['received', 'review'], true)) {
-                $this->saveError($attempt, $lockedInbox, $reason);
-            }
+            $this->saveError($attempt, $lockedInbox, $reason);
         });
     }
 
     private function saveError(PaymentAttempt $attempt, ?PaymentEventInbox $inbox, string $reason): void
     {
-        $attempt->update(['last_reconciled_at' => now()]);
-        if ($inbox !== null) {
+        $inboxNeedsReview = $inbox !== null && in_array($inbox->state, ['received', 'review'], true);
+        $providerSnapshot = $attempt->provider_snapshot ?? [];
+        if (! $inboxNeedsReview) {
+            $providerSnapshot['reconciliation_error'] = [
+                'code' => $reason,
+                'at' => now()->toIso8601String(),
+            ];
+        } else {
+            unset($providerSnapshot['reconciliation_error']);
+        }
+        $attempt->update([
+            'last_reconciled_at' => now(),
+            'provider_snapshot' => $providerSnapshot,
+        ]);
+        if ($inboxNeedsReview) {
             $inbox->update([
                 'state' => in_array($reason, ['identity_mismatch', 'payment_conflict', 'invalid_stored_event'], true)
                     ? 'review' : 'received',

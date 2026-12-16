@@ -129,6 +129,16 @@ recipients are users with both a non-null `telegram_chat_id` and
 `telegram_notifications_enabled = true`; the UI shows their names, or an explicit
 empty-recipient message.
 
+## Admin payment alerts
+
+The accounting-visible payment alert page is rendered by
+`resources/views/admin/payment-alerts/index.blade.php` and linked from the admin
+sidebar. It groups processing/cancellation risks, payment conflicts, inbox and
+provider reconciliation errors, failed refunds, open disputes, and failed or
+stuck notification deliveries. Failed outbox deliveries expose a CSRF-protected
+manual retry action; the page never offers an automatic refund or booking
+confirmation action.
+
 The numbered steps in the booking workflow turn green independently when the
 corresponding action is genuinely complete: confirmation email sent,
 payment-received email sent, online check-in completed, or a definitive

@@ -355,7 +355,7 @@ One offer per approved-request or direct-booking flow. Stores the flow/state, ha
 
 #### `payment_attempts`
 
-Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. `provider_snapshot.checkout_creation_started` is a durable one-time creation claim; `stripe_charge_id`, `financial_checked_at`, and `financial_sync_attempted_at` track the verified financial refresh without treating missing fee/net values as zero. An ambiguous checkout creation is not automatically repeated. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
+Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. `provider_snapshot.checkout_creation_started` is a durable one-time creation claim; `stripe_charge_id`, `financial_checked_at`, and `financial_sync_attempted_at` track the verified financial refresh without treating missing fee/net values as zero. When there is no active inbox event, `reconciliation_error` and `financial_reconciliation_error` retain the latest actionable provider error until a successful retry. An ambiguous checkout creation is not automatically repeated. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
 
 #### Payment state and release paths
 
@@ -389,7 +389,7 @@ Durable provider notification inbox, unique by `(provider, provider_event_id)`. 
 
 #### `payment_notification_outbox`
 
-Retryable email/Telegram notifications with a unique idempotency key, channel/type, recipient/payload, delivery state/attempt count, and optional offer/attempt/booking links. Linked financial and notification history is retained when a booking is removed.
+Retryable email/Telegram notifications with a unique idempotency key, channel/type, recipient/payload, delivery state (`pending`, `processing`, `sent`, or `failed`), delivery-attempt count, retry time/error, and optional offer/attempt/booking links. Alert keys are deduplicated per source, channel, and recipient; failed sends keep a reason and retry time and can be manually retried by accounting users. Linked financial and notification history is retained when a booking is removed.
 
 #### `payment_refunds` and `payment_disputes`
 

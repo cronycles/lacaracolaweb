@@ -65,6 +65,15 @@
             </li>
             @if(auth()->user()->hasPermission('view_accounting'))
             <li>
+                <a href="{{ route('admin.payment-alerts.index') }}" @class(['active' => request()->routeIs('admin.payment-alerts*')])>
+                    ⚠️ Avvisi pagamenti
+                    @php($paymentAlertsCount = \App\Models\PaymentOffer::where('state', \App\Models\PaymentOffer::STATE_CONFLICT)->count() + \App\Models\PaymentEventInbox::where('state', 'review')->count() + \App\Models\PaymentAttempt::whereNotNull('provider_snapshot->reconciliation_error')->orWhereNotNull('provider_snapshot->financial_reconciliation_error')->count() + \App\Models\PaymentNotificationOutbox::where('state', 'failed')->count())
+                    @if($paymentAlertsCount > 0)
+                        <span class="admin-nav__badge">{{ $paymentAlertsCount }}</span>
+                    @endif
+                </a>
+            </li>
+            <li>
                 <a href="{{ route('admin.finance.index') }}" @class(['active' => request()->routeIs('admin.finance*')])>
                     📒 Contabilità
                 </a>

@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class PaymentEventInbox extends Model
 {
@@ -44,5 +45,10 @@ class PaymentEventInbox extends Model
                 ? null
                 : CarbonImmutable::instance($value)->utc()->format('Y-m-d H:i:s'),
         );
+    }
+
+    public function attempt(): BelongsTo
+    {
+        return $this->belongsTo(PaymentAttempt::class, 'payment_attempt_id');
     }
 }

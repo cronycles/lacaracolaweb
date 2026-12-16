@@ -22,7 +22,7 @@
 - [x] 3.3 Integrate verified gross receipts, payment dates, Stripe fees, net proceeds, partial/full refunds and disputes with admin financial views; verify idempotence, authorization, pending data, no duplicated income, unchanged parking/service flags and transparent refund adjustments.
 - [x] 3.4 Implement direct hold expiry and owner-controlled cancellation with safe session invalidation; verify the approved link remains usable after the indicative period, session recreation, price changes, concurrent payment and no double charge. Secure link resend is handled in 4.2.
 - [x] 3.5 Implement explicit warning and owner-confirmed release of approved bookings with processing or uncertain payments, preserving audit and financial history even if requests are deleted; verify the owner-confirmed exception deferred from 3.2, cancelled links reject new payments and late payments alert the owner for manual refund without confirmation.
-- [ ] 3.6 Add actionable admin alerts and deduplicated email/Telegram notifications for stale processing, payment anomalies and reconciliation errors; verify configured thresholds, disabled Telegram and retry/failure visibility.
+- [x] 3.6 Add actionable admin alerts and deduplicated email/Telegram notifications for stale processing, payment anomalies and reconciliation errors; verify configured thresholds, disabled Telegram and retry/failure visibility.
 - [ ] 3.7 Update backend, accounting, data-model and operations documentation with webhook configuration, event recovery, accounting semantics and refund handling; verify documented recovery paths against implemented behavior.
 
 ## 4. Approved request and communications

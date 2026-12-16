@@ -1,5 +1,6 @@
 <?php
 
+use App\Console\Commands\DispatchPaymentAlerts;
 use App\Console\Commands\PushGoogleCalendar;
 use App\Console\Commands\SendCheckinReminders;
 use App\Console\Commands\SendTelegramBookingReminders;
@@ -35,3 +36,5 @@ Artisan::command('payments:reconcile', function (PaymentReconciliationService $r
 })->purpose('Reconcile verified payment notifications and outstanding attempts');
 
 Schedule::command('payments:reconcile')->everyMinute()->withoutOverlapping(10);
+
+Schedule::command(DispatchPaymentAlerts::class)->everyMinute()->withoutOverlapping(10);

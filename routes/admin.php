@@ -10,6 +10,7 @@ use App\Http\Controllers\Admin\FinancialEntryController;
 use App\Http\Controllers\Admin\GuestReportingController;
 use App\Http\Controllers\Admin\InterhomePdfImportController;
 use App\Http\Controllers\Admin\NewsletterController;
+use App\Http\Controllers\Admin\PaymentAlertController;
 use App\Http\Controllers\Admin\PersonController;
 use App\Http\Controllers\Admin\PricingController;
 use App\Http\Controllers\Admin\ReviewController;
@@ -132,6 +133,9 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
     // ── view_accounting ──────────────────────────────────────────────────────
 
     Route::middleware('permission:view_accounting')->group(function () {
+        Route::get('/avvisi-pagamenti', [PaymentAlertController::class, 'index'])->name('payment-alerts.index');
+        Route::post('/avvisi-pagamenti/{notification}/retry', [PaymentAlertController::class, 'retry'])
+            ->name('payment-alerts.retry');
         Route::resource('contabilita', FinancialEntryController::class)
             ->parameters(['contabilita' => 'entry'])
             ->names('finance');
