@@ -214,7 +214,6 @@ class PaymentOfferService
                 || $booking->source !== 'direct'
                 || $booking->canceled_at !== null
                 || $booking->income_paid
-                || $booking->confirmation_sent_at !== null
             ) {
                 throw new LogicException('This booking is not eligible for an approved-request Stripe offer.');
             }
@@ -232,15 +231,74 @@ class PaymentOfferService
                 ->lockForUpdate()
                 ->get();
 
+            $attemptIds = [];
+            $unclaimedAttemptIds = [];
             foreach ($existingOffers as $existingOffer) {
-                if ($existingOffer->sent_at !== null || $existingOffer->attempts()->exists()) {
-                    throw new LogicException('An approved-request payment offer has already been sent.');
+                $attempts = $existingOffer->attempts()->lockForUpdate()->get();
+                $attemptIds = array_merge($attemptIds, $attempts->modelKeys());
+
+                if (in_array($existingOffer->state, [
+                    PaymentOffer::STATE_PROCESSING,
+                    PaymentOffer::STATE_PAID,
+                    PaymentOffer::STATE_CONFLICT,
+                ], true) || $attempts->contains(
+                    fn (PaymentAttempt $attempt): bool => $attempt->state === PaymentAttempt::STATE_PAID,
+                )) {
+                    throw ValidationException::withMessages([
+                        'payment_offer' => 'Non è possibile reinviare il link mentre un pagamento è in corso o richiede verifica. Riconcilia il pagamento prima di riprovare.',
+                    ]);
                 }
 
-                $existingOffer->update([
-                    'state' => PaymentOffer::STATE_CANCELLED,
-                    'revoked_at' => now(),
+                foreach ($attempts->where('state', PaymentAttempt::STATE_CREATED) as $attempt) {
+                    if (
+                        ($attempt->provider_snapshot['checkout_creation_started'] ?? null) === false
+                        && $attempt->provider_checkout_session_id === null
+                    ) {
+                        $unclaimedAttemptIds[] = $attempt->id;
+
+                        continue;
+                    }
+
+                    throw ValidationException::withMessages([
+                        'payment_offer' => 'Non è possibile reinviare il link mentre un pagamento è in corso o richiede verifica. Riconcilia il pagamento prima di riprovare.',
+                    ]);
+                }
+
+                if ($attempts->contains(
+                    fn (PaymentAttempt $attempt): bool => in_array($attempt->state, [
+                        PaymentAttempt::STATE_OPEN,
+                        PaymentAttempt::STATE_PROCESSING,
+                        PaymentAttempt::STATE_UNCERTAIN,
+                    ], true),
+                )) {
+                    throw ValidationException::withMessages([
+                        'payment_offer' => 'Non è possibile reinviare il link mentre un pagamento è in corso o richiede verifica. Riconcilia il pagamento prima di riprovare.',
+                    ]);
+                }
+            }
+
+            if ($this->hasUnresolvedSuccess($attemptIds)) {
+                throw ValidationException::withMessages([
+                    'payment_offer' => 'Non è possibile reinviare il link mentre un pagamento è in corso o richiede verifica. Riconcilia il pagamento prima di riprovare.',
                 ]);
+            }
+
+            if ($unclaimedAttemptIds !== []) {
+                PaymentAttempt::query()->whereKey($unclaimedAttemptIds)->update([
+                    'state' => PaymentAttempt::STATE_CANCELLED,
+                ]);
+            }
+
+            foreach ($existingOffers as $existingOffer) {
+                if (
+                    $existingOffer->state !== PaymentOffer::STATE_CANCELLED
+                    || $existingOffer->revoked_at === null
+                ) {
+                    $existingOffer->update([
+                        'state' => PaymentOffer::STATE_CANCELLED,
+                        'revoked_at' => $existingOffer->revoked_at ?? now(),
+                    ]);
+                }
             }
 
             $policy = $this->paymentPolicySettings->snapshot();
@@ -313,7 +371,6 @@ class PaymentOfferService
                 || $booking->canceled_at !== null
                 || $booking->income_paid
                 || ! $this->matchesCurrentBooking($offer)
-                || $booking->confirmation_sent_at !== null
             ) {
                 throw new LogicException('The approved booking changed before its payment offer could be sent.');
             }

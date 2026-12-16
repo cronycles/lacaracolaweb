@@ -10,15 +10,18 @@ use App\Mail\BookingConfirmedMail;
 use App\Mail\BookingHostKeeperMail;
 use App\Models\Booking;
 use App\Models\BookingRequest;
+use App\Models\PaymentOffer;
 use App\Models\Person;
 use App\Models\Role;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Payments\PaymentOfferService;
 use Carbon\Carbon;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
+use RuntimeException;
 use Tests\Fakes\Payments\FakePaymentGateway;
 use Tests\TestCase;
 
@@ -149,6 +152,154 @@ class ApprovedRequestStripePaymentTest extends TestCase
         $this->assertSame('open', $offer->fresh()->state);
     }
 
+    public function test_resending_revokes_the_previous_link_and_starts_a_new_indicative_period(): void
+    {
+        Mail::fake();
+        $booking = $this->approveRequest();
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertRedirect();
+
+        $previousOffer = $booking->paymentOffers()->firstOrFail();
+        $previousMail = Mail::sent(ApprovedBookingPaymentLinkMail::class)->first();
+        $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $previousMail);
+        $previousToken = $this->paymentToken($previousMail->paymentUrl);
+        $this->actingAs($this->admin)
+            ->get(route('admin.bookings.show', $booking))
+            ->assertOk()
+            ->assertSee('Reinvia link di pagamento');
+
+        Carbon::setTestNow($previousOffer->sent_at->copy()->addHours(12));
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertRedirect();
+
+        $replacement = $booking->paymentOffers()->latest('id')->firstOrFail();
+        $replacementMail = Mail::sent(ApprovedBookingPaymentLinkMail::class)->last();
+        $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $replacementMail);
+        $replacementToken = $this->paymentToken($replacementMail->paymentUrl);
+
+        $this->assertNotSame($previousOffer->id, $replacement->id);
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $previousOffer->fresh()->state);
+        $this->assertNotNull($previousOffer->fresh()->revoked_at);
+        $this->assertNotSame($previousOffer->public_token_hash, $replacement->public_token_hash);
+        $this->assertTrue($replacement->sent_at->greaterThan($previousOffer->sent_at));
+        $this->assertEquals(
+            $replacement->sent_at->copy()->addHours(48)->timestamp,
+            $replacement->indicative_deadline_at->timestamp,
+        );
+
+        $this->postJson(route('it.payment.session', ['token' => $previousToken]))
+            ->assertStatus(410);
+        $this->postJson(route('it.payment.session', ['token' => $replacementToken]))
+            ->assertOk()
+            ->assertJson(['status' => 'ready']);
+    }
+
+    public function test_resend_is_blocked_while_a_payment_attempt_is_in_flight(): void
+    {
+        Mail::fake();
+        $booking = $this->approveRequest();
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertRedirect();
+
+        $offer = $booking->paymentOffers()->firstOrFail();
+        $attempt = app(PaymentOfferService::class)->startAttempt($offer->id);
+        app(PaymentOfferService::class)->markAttemptProcessing($attempt->id);
+
+        $this->actingAs($this->admin)
+            ->get(route('admin.bookings.show', $booking))
+            ->assertOk()
+            ->assertSee('Il reinvio è sospeso')
+            ->assertDontSee('Reinvia link di pagamento');
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertSessionHasErrors('payment_offer');
+
+        $this->assertDatabaseCount('payment_offers', 1);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $offer->fresh()->state);
+        Mail::assertSent(ApprovedBookingPaymentLinkMail::class, 1);
+    }
+
+    public function test_ambiguous_mail_failure_leaves_no_payable_link_and_retry_revokes_the_old_token(): void
+    {
+        $booking = $this->approveRequest();
+        $failedMail = null;
+        $mailManager = app('mail.manager');
+        Mail::swap(new class($failedMail)
+        {
+            private mixed $capturedMail;
+
+            public function __construct(mixed &$capturedMail)
+            {
+                $this->capturedMail = &$capturedMail;
+            }
+
+            public function to(string $recipient): self
+            {
+                return $this;
+            }
+
+            public function locale(string $locale): self
+            {
+                return $this;
+            }
+
+            public function send(mixed $mail): void
+            {
+                $this->capturedMail = $mail;
+
+                throw new RuntimeException('Mail transport timed out.');
+            }
+        });
+
+        $mailFailure = null;
+        $this->withoutExceptionHandling();
+        try {
+            $this->actingAs($this->admin)
+                ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1]);
+        } catch (RuntimeException $exception) {
+            $mailFailure = $exception;
+        }
+
+        $this->assertInstanceOf(RuntimeException::class, $mailFailure);
+        $this->assertSame('Mail transport timed out.', $mailFailure->getMessage());
+        $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $failedMail);
+        $unsentOffer = $booking->paymentOffers()->firstOrFail();
+        $this->assertNull($unsentOffer->sent_at);
+        $this->assertNull($unsentOffer->indicative_deadline_at);
+        $unsentToken = $this->paymentToken($failedMail->paymentUrl);
+        $this->postJson(route('it.payment.session', ['token' => $unsentToken]))
+            ->assertStatus(410);
+        $this->actingAs($this->admin)
+            ->get(route('admin.bookings.show', $booking))
+            ->assertOk()
+            ->assertSee('Link preparato ma invio non confermato')
+            ->assertSee('Riprova invio');
+
+        Mail::swap($mailManager);
+        Mail::fake();
+        $this->actingAs($this->admin)
+            ->post(route('admin.bookings.send-confirmation', $booking), ['confirm_amount_reviewed' => 1])
+            ->assertRedirect();
+
+        $replacement = $booking->paymentOffers()->latest('id')->firstOrFail();
+        $replacementMail = Mail::sent(ApprovedBookingPaymentLinkMail::class)->first();
+        $this->assertInstanceOf(ApprovedBookingPaymentLinkMail::class, $replacementMail);
+        $replacementToken = $this->paymentToken($replacementMail->paymentUrl);
+
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $unsentOffer->fresh()->state);
+        $this->assertNotNull($unsentOffer->fresh()->revoked_at);
+        $this->postJson(route('it.payment.session', ['token' => $unsentToken]))
+            ->assertStatus(410);
+        $this->postJson(route('it.payment.session', ['token' => $replacementToken]))
+            ->assertOk()
+            ->assertJson(['status' => 'ready']);
+    }
+
     public function test_pre_activation_manual_and_imported_bookings_keep_bank_transfer_email(): void
     {
         Mail::fake();
@@ -232,6 +383,16 @@ class ApprovedRequestStripePaymentTest extends TestCase
             'income_includes_linen' => 1,
             'income_includes_parking' => 0,
         ], $overrides);
+    }
+
+    private function paymentToken(string $url): string
+    {
+        $path = parse_url($url, PHP_URL_PATH);
+        $this->assertIsString($path);
+        $token = basename($path);
+        $this->assertMatchesRegularExpression('/^[A-Za-z0-9]{64}$/', $token);
+
+        return $token;
     }
 
     private function createManualBooking(string $source): Booking

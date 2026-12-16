@@ -13,8 +13,13 @@
             && $booking->source === 'direct'
             && !$booking->isCanceled()
             && !$booking->income_paid
-            && $booking->confirmation_sent_at === null
-            && ($approvedPaymentOffer === null || $approvedPaymentOffer->sent_at === null);
+            && ($approvedPaymentOffer !== null || $booking->confirmation_sent_at === null);
+        $approvedPaymentResendBlocked = $approvedPaymentAttemptInFlight
+            || ($approvedPaymentOffer !== null && in_array($approvedPaymentOffer->state, [
+                \App\Models\PaymentOffer::STATE_PROCESSING,
+                \App\Models\PaymentOffer::STATE_PAID,
+                \App\Models\PaymentOffer::STATE_CONFLICT,
+            ], true));
         $stripeApprovedAmountReady = is_numeric($booking->income_amount)
             && (float) $booking->income_amount > 0;
         $approvedPaymentOverdue = $approvedPaymentOffer?->sent_at !== null
@@ -62,6 +67,8 @@
                         <div class="booking-step__status">
                             @if ($approvedPaymentOverdue)
                                 Periodo indicativo scaduto il {{ $approvedPaymentOffer->indicative_deadline_at->format('d/m/Y H:i') }}; prenotazione attiva e date ancora bloccate.
+                            @elseif ($approvedPaymentOffer !== null && $approvedPaymentOffer->sent_at === null)
+                                Link preparato ma invio non confermato; non è pagabile.
                             @elseif ($approvedPaymentOffer?->sent_at)
                                 Link inviato il {{ $approvedPaymentOffer->sent_at->format('d/m/Y H:i') }} ·
                                 @switch($approvedPaymentOffer->state)
@@ -82,22 +89,27 @@
                     </div>
                     <div class="booking-step__action">
                     @if ($stripeApprovedRequest)
-                        @if (!$stripeApprovedAmountReady)
+                        @if ($errors->has('payment_offer'))
+                            <p class="form-error" role="alert">{{ $errors->first('payment_offer') }}</p>
+                        @endif
+                        @if ($approvedPaymentResendBlocked)
+                            <p class="form-hint">Il reinvio è sospeso finché il pagamento esistente non è stato riconciliato. Non verrà creato un secondo link pagabile.</p>
+                        @elseif (!$stripeApprovedAmountReady)
                             <p class="form-hint">Inserisci un importo maggiore di zero in <a href="{{ route('admin.bookings.edit', $booking) }}">Modifica prenotazione</a> prima di inviare il link.</p>
                         @else
-                        <p class="form-hint">Verifica l’importo in <a href="{{ route('admin.bookings.edit', $booking) }}">Modifica prenotazione</a> prima di inviare. Importo salvato: € {{ number_format((float) $booking->income_amount, 2, ',', '.') }}.</p>
-                        <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
-                              data-confirm-message="Inviare il link Stripe privato all’ospite per l’importo salvato? La prenotazione resterà in attesa di pagamento e non sarà cancellata automaticamente. Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}.">
-                            @csrf
-                            <label class="payment-table__check">
-                                <input type="checkbox" name="confirm_amount_reviewed" value="1" class="form-checkbox" required>
-                                <span>Confermo di aver verificato l’importo concordato</span>
-                            </label>
-                            <button type="submit" class="btn btn--primary btn--sm">Invia link di pagamento</button>
-                            <span class="booking-step__recipients">A: {{ $guestEmail }} · BCC: {{ $apartmentEmail }}</span>
-                        </form>
+                            <p class="form-hint">Verifica l’importo in <a href="{{ route('admin.bookings.edit', $booking) }}">Modifica prenotazione</a> prima di inviare. Importo salvato: € {{ number_format((float) $booking->income_amount, 2, ',', '.') }}. @if ($approvedPaymentOffer?->sent_at)Il link attuale sarà revocato e il nuovo periodo indicativo inizierà dopo l’invio riuscito.@elseif ($approvedPaymentOffer !== null)Il tentativo di invio precedente non è stato confermato; questo link non è pagabile.@endif</p>
+                            <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
+                                  data-confirm-message="{{ $approvedPaymentOffer?->sent_at ? 'Reinviare il link Stripe privato all’ospite?' : ($approvedPaymentOffer !== null ? 'Riprovare l’invio del link Stripe privato?' : 'Inviare il link Stripe privato all’ospite?') }} Il link precedente sarà revocato, il nuovo periodo indicativo partirà dopo l’invio riuscito e la prenotazione resterà in attesa di pagamento senza cancellazione automatica. Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}.">
+                                @csrf
+                                <label class="payment-table__check">
+                                    <input type="checkbox" name="confirm_amount_reviewed" value="1" class="form-checkbox" required>
+                                    <span>Confermo di aver verificato l’importo concordato</span>
+                                </label>
+                                <button type="submit" class="btn btn--primary btn--sm">{{ $approvedPaymentOffer?->sent_at ? 'Reinvia link di pagamento' : ($approvedPaymentOffer !== null ? 'Riprova invio' : 'Invia link di pagamento') }}</button>
+                                <span class="booking-step__recipients">A: {{ $guestEmail }} · BCC: {{ $apartmentEmail }}</span>
+                            </form>
                         @endif
-                    @elseif (!$approvedPaymentOffer || !$approvedPaymentOffer->sent_at)
+                    @elseif (!$approvedPaymentOffer)
                         <form method="POST" action="{{ route('admin.bookings.send-confirmation', $booking) }}" class="js-confirm-send-mail"
                               data-confirm-message="{{ $booking->confirmation_sent_at ? 'Email già inviata il '.$booking->confirmation_sent_at->format('d/m/Y H:i').'. Inviare di nuovo?' : 'Inviare l\'email di conferma prenotazione con le istruzioni di pagamento?' }} Destinatari: ospite {{ $guestEmail }}; BCC {{ $apartmentEmail }}; email operativa separata agli host keeper: {{ $hostKeeperSummary }}.">
                             @csrf

@@ -158,6 +158,22 @@ class BookingController extends Controller
             ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
             ->sortByDesc('id')
             ->first();
+        $approvedPaymentOfferIds = $prenotazioni->paymentOffers
+            ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
+            ->modelKeys();
+        $approvedPaymentAttemptInFlight = $approvedPaymentOfferIds !== [] && PaymentAttempt::query()
+            ->whereIn('payment_offer_id', $approvedPaymentOfferIds)
+            ->whereIn('state', [
+                PaymentAttempt::STATE_CREATED,
+                PaymentAttempt::STATE_OPEN,
+                PaymentAttempt::STATE_PROCESSING,
+                PaymentAttempt::STATE_UNCERTAIN,
+                PaymentAttempt::STATE_PAID,
+            ])
+            ->get(['state', 'provider_checkout_session_id', 'provider_snapshot'])
+            ->contains(fn (PaymentAttempt $attempt): bool => $attempt->state !== PaymentAttempt::STATE_CREATED
+                || ($attempt->provider_snapshot['checkout_creation_started'] ?? null) !== false
+                || $attempt->provider_checkout_session_id !== null);
 
         return view('admin.bookings.show', [
             'booking' => $prenotazioni,
@@ -165,6 +181,7 @@ class BookingController extends Controller
             'hostKeeperEmails' => $hostKeeperEmails,
             'telegramRecipients' => $telegramRecipients,
             'approvedPaymentOffer' => $approvedPaymentOffer,
+            'approvedPaymentAttemptInFlight' => $approvedPaymentAttemptInFlight,
             'stripeApprovedPaymentEnabled' => app(PaymentPolicySettings::class)->current()['enabled'],
         ]);
     }
@@ -360,22 +377,25 @@ class BookingController extends Controller
             ->where('flow', PaymentOffer::FLOW_APPROVED_REQUEST)
             ->latest('id')
             ->first();
-        if ($approvedOffer?->sent_at !== null) {
-            return redirect()->back()->with('error', 'Il link Stripe è già stato inviato. Usa la gestione del link di pagamento per eventuali invii successivi.');
-        }
 
-        $isEligibleApprovedRequest = $prenotazioni->bookingRequest?->stripe_payment_eligible
-            && $prenotazioni->source === 'direct'
+        $isStripeApprovedRequest = $prenotazioni->bookingRequest?->stripe_payment_eligible
+            && $prenotazioni->source === 'direct';
+        $isEligibleApprovedRequest = $isStripeApprovedRequest
             && ! $prenotazioni->isCanceled()
             && ! $prenotazioni->income_paid;
+        $stripeEnabled = $paymentPolicySettings->current()['enabled'];
+
+        if ($approvedOffer !== null && (! $isEligibleApprovedRequest || ! $stripeEnabled)) {
+            return redirect()->back()->with('error', 'Il link Stripe esistente non può essere reinviato in questo stato.');
+        }
 
         if (
             $isEligibleApprovedRequest
-            && $paymentPolicySettings->current()['enabled']
-            && $prenotazioni->confirmation_sent_at === null
+            && $stripeEnabled
+            && ($approvedOffer !== null || $prenotazioni->confirmation_sent_at === null)
         ) {
             if (! $request->boolean('confirm_amount_reviewed')) {
-                return redirect()->back()->with('error', 'Conferma di aver verificato l’importo salvato prima di inviare il link Stripe.');
+                return redirect()->back()->with('error', 'Conferma di aver verificato l’importo salvato prima di inviare o reinviare il link Stripe.');
             }
 
             if (! is_numeric($prenotazioni->income_amount) || (int) round((float) $prenotazioni->income_amount * 100) <= 0) {
@@ -395,8 +415,12 @@ class BookingController extends Controller
 
             return redirect()->back()->with(
                 'success',
-                'Link Stripe inviato a '.$prenotazioni->person->email.'. La prenotazione resta in attesa di pagamento e non sarà cancellata automaticamente.',
+                'Link Stripe inviato a '.$prenotazioni->person->email.'. Il link precedente è stato revocato; il nuovo periodo indicativo parte da questo invio. La prenotazione resta in attesa di pagamento e non sarà cancellata automaticamente.',
             );
+        }
+
+        if ($approvedOffer !== null) {
+            return redirect()->back()->with('error', 'Il link Stripe esistente non può essere reinviato in questo stato.');
         }
 
         if (! User::paymentOwner()) {
