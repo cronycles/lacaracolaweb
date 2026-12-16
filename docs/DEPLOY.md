@@ -232,6 +232,50 @@ cd /home/lacaraco/lacaracola-app
 php artisan schedule:run --verbose
 ```
 
+The same every-minute scheduler runs `payments:reconcile` and `payments:alerts`. Reconciliation and payment alerts must remain scheduled while any Stripe attempts or unresolved payment records exist, even if new Stripe offers are disabled.
+
+### Stripe webhook and payment operations
+
+Keep Stripe disabled until the owner has approved live activation and the readiness checks in the backend guide are satisfied. Use only test-mode keys for tests; never put credentials in the repository, support tickets, command output, or logs.
+
+For an explicitly approved environment, configure these variables in `/home/lacaraco/lacaracola-app/.env`:
+
+```env
+STRIPE_MODE=live
+STRIPE_KEY=pk_live_...
+STRIPE_SECRET=sk_live_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+Use the matching `test` prefixes and a test webhook secret for a test environment. In Stripe Dashboard, create an endpoint for that same mode at:
+
+```text
+https://lacaracolaandora.com/api/stripe/webhook
+```
+
+Subscribe the endpoint to the implemented checkout/payment events (`checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, and `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`, `payment_intent.requires_action`, `payment_intent.canceled`), plus `charge.refunded`, `refund.created`, `refund.updated`, `refund.failed`, `charge.dispute.created`, `charge.dispute.updated`, and `charge.dispute.closed`. Copy that endpoint's signing secret, not an API key, into `STRIPE_WEBHOOK_SECRET`. Test and live endpoints have different secrets.
+
+After an environment change, clear and rebuild Laravel's config cache:
+
+```bash
+cd /home/lacaraco/lacaracola-app
+php artisan optimize:clear
+php artisan config:cache
+```
+
+The existing every-minute cron is the only required scheduler entry. It runs both payment commands; do not add duplicate payment or `schedule:run` cron entries. For a signed test delivery, use Stripe Dashboard's webhook test/resend action for the matching mode.
+
+#### Payment event recovery
+
+- For a Stripe delivery with a non-2xx response, inspect the Laravel log for the provider error code, correct the environment/webhook configuration, then retry the event from Stripe Dashboard. Invalid signatures/payloads return 400; missing webhook configuration returns 503. Do not copy raw webhook payloads or signing secrets into logs or tickets.
+- A 200 means the event was durably accepted or was already recorded; it does not mean the booking was paid. `payments:reconcile` checks the provider's authoritative state every minute and recovers missing/delayed events, processing attempts, and eligible early events. It also refreshes paid attempts' financial details daily.
+- Inspect unresolved items at `/admin/avvisi-pagamenti` with a `view_accounting` account. `received` events and recoverable `review` cases are retried by reconciliation. Identity, amount, account, mode, unsupported-event, and other persistent mismatches remain for investigation; do not edit inbox rows or mark a booking paid manually. Keep uncertain payments blocked until provider state is verified or the authorized owner completes the explicit cancellation-risk flow.
+- Failed email/Telegram alert deliveries are retained in the outbox, retried with backoff, and can be manually retried from the same admin page. Telegram alerts are only queued when the bot token and enabled recipient chat IDs are configured.
+
+#### Refunds and accounting
+
+Initiate refunds manually in Stripe Dashboard; the application does not issue automatic refunds. The webhook and scheduled financial reconciliation update the refund/dispute history. Only a provider-confirmed successful refund with a timestamp appears as a dated negative income movement. It is included in the tax declaration only when the booking's income tax flag is enabled. Stripe fees are separate expenses when known; unavailable fee/net values remain pending. The original booking receipt stays gross and is not rewritten as net or reduced by a refund; parking, cleaning, and linen payment flags remain separate. Disputes are visible for review but are not automatically treated as refunds or expenses.
+
 ### External iCalendar setup and operations
 
 1. Set `CALENDAR_EXPORT_TOKEN` in the production `.env` to a high-entropy secret and run `php artisan config:clear` after deployment. The public export URL is `https://lacaracolaandora.com/api/calendar/TOKEN/export.ics`; it intentionally contains generic blocked dates only. Do not publish the URL or token. The old `/api/calendar/export.ics?t=TOKEN` and `/api/calendar/export?t=TOKEN` paths remain available for compatibility.
