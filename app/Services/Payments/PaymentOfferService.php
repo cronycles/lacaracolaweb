@@ -23,6 +23,8 @@ use LogicException;
 
 class PaymentOfferService
 {
+    private const OWNER_CANCELLATION_PENDING = 'owner_cancellation_pending';
+
     private const ACTIVE_ATTEMPT_STATES = [
         PaymentAttempt::STATE_CREATED,
         PaymentAttempt::STATE_OPEN,
@@ -203,29 +205,15 @@ class PaymentOfferService
                         return $activeAttempt;
                     }
 
-                    throw new LogicException('The direct-payment hold has expired.');
+                    throw new PaymentCheckoutUnavailable('The direct-payment hold has expired.');
                 }
 
                 if ($offer->availability_block_id === null) {
                     throw new LogicException('The direct-payment availability hold is missing.');
                 }
             } elseif ($offer->flow === PaymentOffer::FLOW_APPROVED_REQUEST) {
-                if ($offer->sent_at === null) {
-                    throw new LogicException('An approved-request offer must be sent before checkout starts.');
-                }
-
-                $booking = $offer->booking_id === null
-                    ? null
-                    : Booking::query()->whereKey($offer->booking_id)->first();
-
-                if (
-                    $booking === null
-                    || $booking->canceled_at !== null
-                    || $booking->checkin->toDateString() !== $offer->checkin->toDateString()
-                    || $booking->checkout->toDateString() !== $offer->checkout->toDateString()
-                    || $this->amountToCents($booking->income_amount) !== $offer->amount_cents
-                ) {
-                    throw new LogicException('The approved booking no longer matches its payment offer.');
+                if ($offer->sent_at === null || ! $this->matchesCurrentBooking($offer)) {
+                    throw new PaymentCheckoutUnavailable('The approved booking no longer matches its payment offer.');
                 }
             } else {
                 throw new LogicException('Unsupported payment offer flow.');
@@ -245,7 +233,7 @@ class PaymentOfferService
             }
 
             if ($offer->state !== PaymentOffer::STATE_OPEN) {
-                throw new LogicException('A payment attempt can only start for an open offer.');
+                throw new PaymentCheckoutUnavailable('A payment attempt can only start for an open offer.');
             }
 
             if (! $this->assertOfferAvailability($offer)) {
@@ -537,6 +525,181 @@ class PaymentOfferService
         });
     }
 
+    public function cancelApprovedBooking(int $bookingId): bool
+    {
+        $attemptsToExpire = $this->availabilityLockService->synchronize(function () use ($bookingId): ?array {
+            $booking = Booking::query()->whereKey($bookingId)->lockForUpdate()->firstOrFail();
+            $offers = PaymentOffer::query()
+                ->where('booking_id', $booking->id)
+                ->lockForUpdate()
+                ->get();
+            $attemptsByOffer = [];
+
+            foreach ($offers as $offer) {
+                if ($offer->state === PaymentOffer::STATE_CONFLICT) {
+                    return null;
+                }
+
+                $attempts = $offer->attempts()->lockForUpdate()->get();
+                if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
+                    return null;
+                }
+                if (
+                    $offer->state === PaymentOffer::STATE_PROCESSING
+                    && ! $attempts->contains(fn (PaymentAttempt $attempt): bool => in_array(
+                        $attempt->state,
+                        self::ACTIVE_ATTEMPT_STATES,
+                        true,
+                    ))
+                ) {
+                    return null;
+                }
+
+                foreach ($attempts as $attempt) {
+                    if ($attempt->state === PaymentAttempt::STATE_PAID) {
+                        if ($offer->state !== PaymentOffer::STATE_PAID) {
+                            return null;
+                        }
+
+                        continue;
+                    }
+
+                    if (! in_array($attempt->state, self::ACTIVE_ATTEMPT_STATES, true)) {
+                        continue;
+                    }
+
+                    $snapshot = $attempt->provider_snapshot ?? [];
+                    $unclaimedCreation = $attempt->state === PaymentAttempt::STATE_CREATED
+                        && ($snapshot['checkout_creation_started'] ?? null) === false
+                        && $attempt->provider_checkout_session_id === null;
+                    $recoverableCancellation = $attempt->state === PaymentAttempt::STATE_PROCESSING
+                        && $attempt->failure_code === self::OWNER_CANCELLATION_PENDING
+                        && $attempt->provider_checkout_session_id !== null;
+                    $hasClosableSession = $attempt->provider_checkout_session_id !== null
+                        && in_array($attempt->state, [
+                            PaymentAttempt::STATE_OPEN,
+                            PaymentAttempt::STATE_CREATED,
+                        ], true);
+
+                    if (! $unclaimedCreation && ! $recoverableCancellation && ! $hasClosableSession) {
+                        return null;
+                    }
+
+                    $attemptsByOffer[$offer->id][] = $attempt;
+                }
+            }
+
+            $attemptsToExpire = [];
+            foreach ($attemptsByOffer as $offerId => $attempts) {
+                $offer = $offers->firstWhere('id', $offerId);
+                foreach ($attempts as $attempt) {
+                    $snapshot = $attempt->provider_snapshot ?? [];
+
+                    if (
+                        $attempt->state === PaymentAttempt::STATE_CREATED
+                        && ($snapshot['checkout_creation_started'] ?? null) === false
+                        && $attempt->provider_checkout_session_id === null
+                    ) {
+                        $attempt->update(['state' => PaymentAttempt::STATE_CANCELLED]);
+
+                        continue;
+                    }
+
+                    $attempt->update([
+                        'state' => PaymentAttempt::STATE_PROCESSING,
+                        'processing_at' => now(),
+                        'failure_code' => self::OWNER_CANCELLATION_PENDING,
+                    ]);
+                    $attemptsToExpire[] = $attempt->fresh();
+                }
+
+                if ($attempts !== []) {
+                    $offer->update(['state' => PaymentOffer::STATE_PROCESSING]);
+                }
+            }
+
+            return $attemptsToExpire;
+        });
+
+        if ($attemptsToExpire === null) {
+            return false;
+        }
+
+        $confirmedStatuses = [];
+        foreach ($attemptsToExpire as $attempt) {
+            $status = $this->paymentGateway->expireCheckout($attempt);
+            if (! in_array($status, [
+                PaymentStatus::EXPIRED,
+                PaymentStatus::FAILED,
+                PaymentStatus::CANCELLED,
+            ], true)) {
+                return false;
+            }
+
+            $confirmedStatuses[$attempt->id] = $status;
+        }
+
+        return $this->availabilityLockService->synchronize(function () use ($bookingId, $confirmedStatuses): bool {
+            $booking = Booking::query()->whereKey($bookingId)->lockForUpdate()->firstOrFail();
+            $offers = PaymentOffer::query()
+                ->where('booking_id', $booking->id)
+                ->lockForUpdate()
+                ->get();
+            $attempts = PaymentAttempt::query()
+                ->whereIn('payment_offer_id', $offers->modelKeys())
+                ->lockForUpdate()
+                ->get();
+
+            if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
+                return false;
+            }
+
+            foreach ($confirmedStatuses as $attemptId => $status) {
+                $attempt = $attempts->firstWhere('id', $attemptId);
+                $offer = $attempt === null ? null : $offers->firstWhere('id', $attempt->payment_offer_id);
+                if (
+                    $attempt === null
+                    || $offer === null
+                    || $attempt->state === PaymentAttempt::STATE_PAID
+                    || $offer->state === PaymentOffer::STATE_PAID
+                    || $offer->state === PaymentOffer::STATE_CONFLICT
+                ) {
+                    return false;
+                }
+
+                $attempt->update([
+                    'state' => $status === PaymentStatus::FAILED
+                        ? PaymentAttempt::STATE_FAILED
+                        : PaymentAttempt::STATE_EXPIRED,
+                    'failed_at' => $status === PaymentStatus::FAILED ? now() : $attempt->failed_at,
+                    'last_reconciled_at' => now(),
+                    'failure_code' => null,
+                ]);
+            }
+
+            foreach ($offers as $offer) {
+                if (in_array($offer->state, [
+                    PaymentOffer::STATE_PAID,
+                    PaymentOffer::STATE_CONFLICT,
+                    PaymentOffer::STATE_EXPIRED,
+                ], true)) {
+                    continue;
+                }
+
+                $offer->update([
+                    'state' => PaymentOffer::STATE_CANCELLED,
+                    'revoked_at' => $offer->revoked_at ?? now(),
+                ]);
+            }
+
+            if ($booking->canceled_at === null) {
+                $booking->update(['canceled_at' => now()]);
+            }
+
+            return true;
+        });
+    }
+
     public function releaseExpiredDirectHold(int $offerId, bool $providerConfirmsNoPayment): bool
     {
         return $this->availabilityLockService->synchronize(function () use ($offerId, $providerConfirmsNoPayment): bool {
@@ -799,6 +962,23 @@ class PaymentOfferService
             ignoreBookingId: $offer->booking_id,
             ignoreBlockId: $offer->availability_block_id,
         );
+    }
+
+    public function matchesCurrentBooking(PaymentOffer $offer): bool
+    {
+        if ($offer->flow !== PaymentOffer::FLOW_APPROVED_REQUEST) {
+            return true;
+        }
+
+        $booking = $offer->booking_id === null
+            ? null
+            : Booking::query()->whereKey($offer->booking_id)->first();
+
+        return $booking !== null
+            && $booking->canceled_at === null
+            && $booking->checkin->toDateString() === $offer->checkin->toDateString()
+            && $booking->checkout->toDateString() === $offer->checkout->toDateString()
+            && $this->amountToCents($booking->income_amount) === $offer->amount_cents;
     }
 
     private function reopenOfferIfNoActiveAttempts(PaymentOffer $offer): void

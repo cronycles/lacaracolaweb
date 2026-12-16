@@ -181,6 +181,23 @@ class PaymentCheckoutTest extends TestCase
         $this->assertSame(PaymentAttempt::STATE_EXPIRED, $firstAttempt->fresh()->state);
     }
 
+    public function test_approved_offer_cannot_charge_a_price_that_no_longer_matches_the_booking(): void
+    {
+        $created = $this->createApprovedOffer();
+        $created['offer']->booking->update(['income_amount' => '700.00']);
+        $url = route('it.payment.session', ['token' => $created['token']]);
+
+        $this->get(route('it.payment.show', ['token' => $created['token']]))
+            ->assertOk()
+            ->assertSee(__('app.payment_checkout_unavailable'))
+            ->assertDontSee('stripe-checkout');
+
+        $this->postJson($url, [])->assertStatus(410)->assertJson(['status' => 'unavailable']);
+
+        $this->assertDatabaseCount('payment_attempts', 0);
+        $this->assertCount(0, $this->gateway->created);
+    }
+
     public function test_definite_checkout_failure_can_retry_with_a_new_attempt(): void
     {
         $this->addPricingRule();

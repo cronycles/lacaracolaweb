@@ -13,6 +13,7 @@ use App\Services\Payments\GatewayPaymentSnapshot;
 use App\Services\Payments\NormalizedPaymentEvent;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentStatus;
+use Closure;
 
 class FakePaymentGateway implements PaymentGatewayInterface
 {
@@ -42,6 +43,17 @@ class FakePaymentGateway implements PaymentGatewayInterface
     public ?PaymentGatewayException $nextRetrieveException = null;
 
     public int $retrievalCalls = 0;
+
+    /** @var list<int> */
+    public array $expired = [];
+
+    /** @var array<int, PaymentStatus> */
+    public array $expireOverrides = [];
+
+    public ?PaymentGatewayException $nextExpireException = null;
+
+    /** @var Closure(PaymentAttempt): void|null */
+    public ?Closure $duringExpire = null;
 
     /** @var array<int, GatewayPaymentSnapshot> */
     public array $snapshots = [];
@@ -117,7 +129,22 @@ class FakePaymentGateway implements PaymentGatewayInterface
 
     public function expireCheckout(PaymentAttempt $attempt): PaymentStatus
     {
-        return PaymentStatus::EXPIRED;
+        $this->expired[] = $attempt->id;
+
+        if ($this->nextExpireException !== null) {
+            $exception = $this->nextExpireException;
+            $this->nextExpireException = null;
+
+            throw $exception;
+        }
+
+        if ($this->duringExpire !== null) {
+            $callback = $this->duringExpire;
+            $this->duringExpire = null;
+            $callback($attempt);
+        }
+
+        return $this->expireOverrides[$attempt->id] ?? PaymentStatus::EXPIRED;
     }
 
     public function inspectAttempt(

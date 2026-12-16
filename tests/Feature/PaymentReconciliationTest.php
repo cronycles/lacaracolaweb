@@ -342,6 +342,112 @@ class PaymentReconciliationTest extends TestCase
         $this->assertNull($offer->booking->fresh()->canceled_at);
     }
 
+    public function test_admin_cancels_an_approved_booking_after_stripe_confirms_session_expiry(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->get(route('admin.bookings.edit', $offer->booking))
+            ->assertOk();
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('success');
+
+        $this->assertSame([$attempt->id], $this->gateway->expired);
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->fresh()->state);
+        $this->assertNotNull($offer->fresh()->revoked_at);
+        $this->assertSame(PaymentAttempt::STATE_EXPIRED, $attempt->fresh()->state);
+    }
+
+    public function test_admin_cancels_and_revokes_an_approved_offer_without_a_checkout_attempt(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $attempt->delete();
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('success');
+
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->fresh()->state);
+        $this->assertNotNull($offer->fresh()->revoked_at);
+        $this->assertSame([], $this->gateway->expired);
+    }
+
+    public function test_admin_cancellation_remains_blocked_until_stripe_confirms_session_expiry(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::PROCESSING;
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('error');
+
+        $this->assertNull($offer->booking->fresh()->canceled_at);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $offer->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_PROCESSING, $attempt->fresh()->state);
+
+        $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::EXPIRED;
+        $this->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('success');
+
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->fresh()->state);
+    }
+
+    public function test_admin_cancellation_does_not_release_booking_when_stripe_is_unavailable(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $this->gateway->nextExpireException = new PaymentGatewayException(
+            'Fake timeout.',
+            true,
+            'connection_error',
+        );
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('error');
+
+        $this->assertNull($offer->booking->fresh()->canceled_at);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $offer->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_PROCESSING, $attempt->fresh()->state);
+        $this->assertSame('owner_cancellation_pending', $attempt->fresh()->failure_code);
+    }
+
+    public function test_concurrent_verified_payment_prevents_booking_cancellation(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+        $this->gateway->duringExpire = function (PaymentAttempt $expiringAttempt): void {
+            app(PaymentOfferService::class)->finalizeVerifiedPayment(
+                $expiringAttempt->id,
+                $expiringAttempt->amount_cents,
+                $expiringAttempt->currency,
+                now(),
+            );
+        };
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('error');
+
+        $this->assertNull($offer->booking->fresh()->canceled_at);
+        $this->assertTrue($offer->booking->fresh()->income_paid);
+        $this->assertSame(PaymentOffer::STATE_PAID, $offer->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
+    }
+
     public function test_unresolved_success_prevents_manual_release_even_after_the_attempt_became_terminal(): void
     {
         [$offer, $attempt] = $this->directOffer();

@@ -23,7 +23,7 @@
                     @else
                         <span class="badge badge--booked">Attiva</span>
                         <form method="POST" action="{{ route('admin.bookings.cancel', $booking) }}"
-                              onsubmit="return confirm('Segnare la prenotazione come cancellata e liberare i giorni?')">
+                              onsubmit="return confirm('Segnare la prenotazione come cancellata e liberare i giorni? La sessione Stripe aperta verrà invalidata prima della cancellazione. Se il pagamento è in corso o incerto, la cancellazione verrà bloccata.')">
                             @csrf
                             @method('PATCH')
                             <button type="submit" class="btn btn--accent btn--sm">Segna cancellata</button>

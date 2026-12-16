@@ -20,6 +20,11 @@ class PaymentCheckoutService
         return $this->offers->findByPublicToken($token);
     }
 
+    public function matchesCurrentBooking(PaymentOffer $offer): bool
+    {
+        return $this->offers->matchesCurrentBooking($offer);
+    }
+
     public function start(string $token, string $returnUrl): GatewayCheckoutSession
     {
         $offer = $this->offerForToken($token);
@@ -27,6 +32,8 @@ class PaymentCheckoutService
         if (
             $offer->revoked_at !== null
             || ! in_array($offer->state, [PaymentOffer::STATE_OPEN, PaymentOffer::STATE_PROCESSING], true)
+            || ($offer->sent_at === null && $offer->flow === PaymentOffer::FLOW_APPROVED_REQUEST)
+            || ! $this->offers->matchesCurrentBooking($offer)
         ) {
             throw new PaymentCheckoutUnavailable('This payment offer is no longer available.');
         }

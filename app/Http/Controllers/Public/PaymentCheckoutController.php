@@ -32,10 +32,12 @@ class PaymentCheckoutController extends Controller
         }
 
         $paid = $offer->state === PaymentOffer::STATE_PAID;
-        $pending = $offer->state === PaymentOffer::STATE_PROCESSING;
+        $offerMatchesBooking = $checkout->matchesCurrentBooking($offer);
+        $pending = $offerMatchesBooking && $offer->state === PaymentOffer::STATE_PROCESSING;
         $canStart = $offer->revoked_at === null
             && in_array($offer->state, [PaymentOffer::STATE_OPEN, PaymentOffer::STATE_PROCESSING], true)
-            && ($offer->flow !== PaymentOffer::FLOW_APPROVED_REQUEST || $offer->sent_at !== null);
+            && ($offer->flow !== PaymentOffer::FLOW_APPROVED_REQUEST || $offer->sent_at !== null)
+            && $offerMatchesBooking;
 
         if ($offer->flow === PaymentOffer::FLOW_DIRECT && $offer->hold_expires_at?->isPast()) {
             $hasUnresolvedAttempt = $offer->attempts()
