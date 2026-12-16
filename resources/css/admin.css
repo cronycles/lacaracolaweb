@@ -148,6 +148,7 @@ body {
 }
 .flash--success { background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7; }
 .flash--error   { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+.flash--warning { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
 
 /* Card */
 .a-card {

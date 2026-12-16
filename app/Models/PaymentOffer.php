@@ -51,6 +51,9 @@ class PaymentOffer extends Model
         'sent_at',
         'revoked_at',
         'completed_at',
+        'cancellation_confirmed_by',
+        'cancellation_confirmed_at',
+        'cancellation_snapshot',
     ];
 
     protected $casts = [
@@ -67,11 +70,18 @@ class PaymentOffer extends Model
         'sent_at' => 'datetime',
         'revoked_at' => 'datetime',
         'completed_at' => 'datetime',
+        'cancellation_confirmed_at' => 'datetime',
+        'cancellation_snapshot' => 'array',
     ];
 
     public function booking(): BelongsTo
     {
         return $this->belongsTo(Booking::class)->withTrashed();
+    }
+
+    public function cancellationConfirmedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'cancellation_confirmed_by');
     }
 
     public function bookingRequest(): BelongsTo

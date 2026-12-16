@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
+use App\Models\BookingRequest;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Models\PaymentRefund;
@@ -22,6 +23,7 @@ use App\Services\Payments\PaymentStatus;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use LogicException;
 use Tests\Fakes\Payments\FakePaymentGateway;
@@ -380,7 +382,27 @@ class PaymentReconciliationTest extends TestCase
         $this->assertSame([], $this->gateway->expired);
     }
 
-    public function test_admin_cancellation_remains_blocked_until_stripe_confirms_session_expiry(): void
+    public function test_cancelling_a_paid_booking_keeps_the_verified_payment_and_does_not_issue_a_refund(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $attempt->update(['state' => PaymentAttempt::STATE_PAID, 'paid_at' => now()]);
+        $offer->update(['state' => PaymentOffer::STATE_PAID, 'completed_at' => now()]);
+        $offer->booking->update(['income_paid' => true, 'income_paid_at' => now()->toDateString()]);
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('success');
+
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertTrue($offer->booking->fresh()->income_paid);
+        $this->assertSame(PaymentOffer::STATE_PAID, $offer->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
+        $this->assertSame([], $this->gateway->expired);
+    }
+
+    public function test_owner_must_explicitly_confirm_when_stripe_does_not_confirm_session_expiry(): void
     {
         [$offer, $attempt] = $this->approvedOffer();
         $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::PROCESSING;
@@ -396,11 +418,98 @@ class PaymentReconciliationTest extends TestCase
         $this->assertSame(PaymentAttempt::STATE_PROCESSING, $attempt->fresh()->state);
 
         $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::EXPIRED;
-        $this->patch(route('admin.bookings.cancel', $offer->booking))
+        $this->patch(route('admin.bookings.cancel', $offer->booking), ['confirm_payment_risk' => '1'])
             ->assertSessionHas('success');
 
         $this->assertNotNull($offer->booking->fresh()->canceled_at);
         $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->fresh()->state);
+    }
+
+    public function test_owner_can_confirm_cancellation_risk_and_a_late_success_stays_unconfirmed_for_manual_refund(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $token = Str::random(64);
+        $offer->update(['public_token_hash' => hash('sha256', $token)]);
+        $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::PROCESSING;
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('confirm_payment_risk_required', true);
+
+        $this->get(route('admin.bookings.edit', $offer->booking))
+            ->assertOk()
+            ->assertSee('Confermo: cancella nonostante il rischio Stripe')
+            ->assertSee('effettuare manualmente il rimborso');
+
+        $this->patch(route('admin.bookings.cancel', $offer->booking), ['confirm_payment_risk' => '1'])
+            ->assertSessionHas('warning');
+
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertFalse($offer->booking->fresh()->income_paid);
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_PROCESSING, $attempt->fresh()->state);
+        $this->assertSame($admin->id, $offer->fresh()->cancellation_confirmed_by);
+        $this->assertTrue($offer->fresh()->cancellation_snapshot['risk_confirmed']);
+        $this->assertTrue($offer->fresh()->cancellation_snapshot['risk_remains']);
+        $this->assertSame('processing', $offer->fresh()->cancellation_snapshot['attempts'][0]['provider_status']);
+
+        Mail::fake();
+        $this->gateway->snapshots[$attempt->id] = $this->snapshot($attempt, PaymentStatus::SUCCEEDED);
+        $this->artisan('payments:reconcile')->assertSuccessful();
+
+        $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
+        $this->assertSame(PaymentOffer::STATE_CONFLICT, $offer->fresh()->state);
+        $this->assertNotNull($offer->booking->fresh()->canceled_at);
+        $this->assertFalse($offer->booking->fresh()->income_paid);
+        Mail::assertNothingSent();
+
+        $this->actingAs($admin)
+            ->get(route('admin.bookings.show', $offer->booking))
+            ->assertOk()
+            ->assertSee('Pagamento Stripe ricevuto dopo la cancellazione')
+            ->assertSee('avvia manualmente il rimborso')
+            ->assertSee('non è stata confermata');
+
+        $this->get(route('it.payment.show', ['token' => $token]))
+            ->assertOk()
+            ->assertSee(__('app.payment_checkout_unavailable'));
+        $this->post(route('it.payment.session', ['token' => $token]))->assertStatus(410);
+    }
+
+    public function test_payment_audit_and_attempt_survive_deletion_of_the_booking_request(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $attempt->update(['state' => PaymentAttempt::STATE_PROCESSING]);
+        $request = BookingRequest::create([
+            'first_name' => 'Anna',
+            'last_name' => 'Guest',
+            'email' => 'anna@example.test',
+            'checkin' => '2030-07-20',
+            'checkout' => '2030-07-23',
+            'adults' => 2,
+            'terms_accepted_at' => now(),
+            'locale' => 'it',
+        ]);
+        $offer->update(['booking_request_id' => $request->id]);
+        $this->gateway->expireOverrides[$attempt->id] = PaymentStatus::PROCESSING;
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+
+        $this->actingAs($admin)
+            ->patch(route('admin.bookings.cancel', $offer->booking))
+            ->assertSessionHas('confirm_payment_risk_required', true);
+        $this->patch(route('admin.bookings.cancel', $offer->booking), ['confirm_payment_risk' => '1'])
+            ->assertSessionHas('warning');
+
+        $request->delete();
+
+        $this->assertNull($offer->fresh()->booking_request_id);
+        $this->assertSame($admin->id, $offer->fresh()->cancellation_confirmed_by);
+        $this->assertTrue($offer->fresh()->cancellation_snapshot['risk_confirmed']);
+        $this->assertDatabaseHas('payment_offers', ['id' => $offer->id]);
+        $this->assertDatabaseHas('payment_attempts', ['id' => $attempt->id, 'payment_offer_id' => $offer->id]);
     }
 
     public function test_admin_cancellation_does_not_release_booking_when_stripe_is_unavailable(): void

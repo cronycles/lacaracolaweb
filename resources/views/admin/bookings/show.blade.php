@@ -10,8 +10,21 @@
         $telegramSummary = $telegramRecipients !== [] ? implode(', ', $telegramRecipients) : 'nessun destinatario abilitato';
         $alloggiatiWebReported = $booking->guestReports->contains(fn ($report) => $report->mode === 'send' && $report->status === 'success');
         $guestReviewAvailable = $booking->hasActiveReviewWindow();
+        $lateStripePaymentNeedsRefund = auth()->user()->hasPermission('view_accounting')
+            && $booking->canceled_at !== null
+            && $booking->paymentOffers->contains(fn ($offer) => $offer->state === \App\Models\PaymentOffer::STATE_CONFLICT
+                && $offer->revoked_at !== null
+                && $offer->attempts->contains(fn ($attempt) => $attempt->provider === 'stripe'
+                    && $attempt->state === \App\Models\PaymentAttempt::STATE_PAID
+                    && $attempt->refunds->where('state', 'succeeded')->sum('amount_cents') < $attempt->amount_cents));
     @endphp
     <div class="booking-page">
+        @if ($lateStripePaymentNeedsRefund)
+            <div class="flash flash--warning" role="alert">
+                <strong>Pagamento Stripe ricevuto dopo la cancellazione.</strong>
+                La prenotazione resta cancellata e non è stata confermata. Verifica l’incasso in Stripe e avvia manualmente il rimborso; non inviare all’ospite una conferma di prenotazione.
+            </div>
+        @endif
         <div class="booking-header">
             <a href="{{ route('admin.bookings.index') }}" class="btn btn--outline btn--sm">← Prenotazioni</a>
             @if(auth()->user()->hasPermission('manage_bookings'))

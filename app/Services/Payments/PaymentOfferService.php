@@ -16,6 +16,7 @@ use App\Services\BookingCreationService;
 use App\Services\PricingQuoteService;
 use Carbon\Carbon;
 use DateTimeInterface;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -525,24 +526,47 @@ class PaymentOfferService
         });
     }
 
-    public function cancelApprovedBooking(int $bookingId): bool
-    {
-        $attemptsToExpire = $this->availabilityLockService->synchronize(function () use ($bookingId): ?array {
+    public function cancelApprovedBooking(
+        int $bookingId,
+        int $actorUserId,
+        bool $confirmPaymentRisk = false,
+    ): ApprovedBookingCancellationOutcome {
+        $preparation = $this->availabilityLockService->synchronize(function () use (
+            $bookingId,
+            $confirmPaymentRisk,
+        ): array|ApprovedBookingCancellationOutcome {
             $booking = Booking::query()->whereKey($bookingId)->lockForUpdate()->firstOrFail();
             $offers = PaymentOffer::query()
                 ->where('booking_id', $booking->id)
                 ->lockForUpdate()
                 ->get();
-            $attemptsByOffer = [];
+            if (
+                $booking->canceled_at !== null
+                && $offers->every(fn (PaymentOffer $offer): bool => $offer->state === PaymentOffer::STATE_CANCELLED)
+            ) {
+                $attemptsRemain = PaymentAttempt::query()
+                    ->whereIn('payment_offer_id', $offers->modelKeys())
+                    ->whereIn('state', self::ACTIVE_ATTEMPT_STATES)
+                    ->exists();
+
+                return $attemptsRemain
+                    ? ApprovedBookingCancellationOutcome::CANCELLED_WITH_PAYMENT_RISK
+                    : ApprovedBookingCancellationOutcome::CANCELLED;
+            }
+
+            $attemptsToExpire = [];
+            $attemptStates = [];
+            $unclaimedAttempts = [];
+            $riskAttemptIds = [];
 
             foreach ($offers as $offer) {
                 if ($offer->state === PaymentOffer::STATE_CONFLICT) {
-                    return null;
+                    return ApprovedBookingCancellationOutcome::BLOCKED;
                 }
 
                 $attempts = $offer->attempts()->lockForUpdate()->get();
                 if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
-                    return null;
+                    return ApprovedBookingCancellationOutcome::BLOCKED;
                 }
                 if (
                     $offer->state === PaymentOffer::STATE_PROCESSING
@@ -552,13 +576,24 @@ class PaymentOfferService
                         true,
                     ))
                 ) {
-                    return null;
+                    return ApprovedBookingCancellationOutcome::BLOCKED;
+                }
+                if (
+                    $offer->state === PaymentOffer::STATE_PAID
+                    && $attempts->contains(fn (PaymentAttempt $attempt): bool => in_array(
+                        $attempt->state,
+                        self::ACTIVE_ATTEMPT_STATES,
+                        true,
+                    ))
+                ) {
+                    return ApprovedBookingCancellationOutcome::BLOCKED;
                 }
 
                 foreach ($attempts as $attempt) {
+                    $attemptStates[$attempt->id] = $attempt->state;
                     if ($attempt->state === PaymentAttempt::STATE_PAID) {
                         if ($offer->state !== PaymentOffer::STATE_PAID) {
-                            return null;
+                            return ApprovedBookingCancellationOutcome::BLOCKED;
                         }
 
                         continue;
@@ -572,74 +607,111 @@ class PaymentOfferService
                     $unclaimedCreation = $attempt->state === PaymentAttempt::STATE_CREATED
                         && ($snapshot['checkout_creation_started'] ?? null) === false
                         && $attempt->provider_checkout_session_id === null;
-                    $recoverableCancellation = $attempt->state === PaymentAttempt::STATE_PROCESSING
-                        && $attempt->failure_code === self::OWNER_CANCELLATION_PENDING
-                        && $attempt->provider_checkout_session_id !== null;
-                    $hasClosableSession = $attempt->provider_checkout_session_id !== null
-                        && in_array($attempt->state, [
-                            PaymentAttempt::STATE_OPEN,
-                            PaymentAttempt::STATE_CREATED,
-                        ], true);
-
-                    if (! $unclaimedCreation && ! $recoverableCancellation && ! $hasClosableSession) {
-                        return null;
-                    }
-
-                    $attemptsByOffer[$offer->id][] = $attempt;
-                }
-            }
-
-            $attemptsToExpire = [];
-            foreach ($attemptsByOffer as $offerId => $attempts) {
-                $offer = $offers->firstWhere('id', $offerId);
-                foreach ($attempts as $attempt) {
-                    $snapshot = $attempt->provider_snapshot ?? [];
-
-                    if (
-                        $attempt->state === PaymentAttempt::STATE_CREATED
-                        && ($snapshot['checkout_creation_started'] ?? null) === false
-                        && $attempt->provider_checkout_session_id === null
-                    ) {
-                        $attempt->update(['state' => PaymentAttempt::STATE_CANCELLED]);
+                    if ($unclaimedCreation) {
+                        $unclaimedAttempts[] = $attempt->id;
 
                         continue;
                     }
 
-                    $attempt->update([
-                        'state' => PaymentAttempt::STATE_PROCESSING,
-                        'processing_at' => now(),
-                        'failure_code' => self::OWNER_CANCELLATION_PENDING,
-                    ]);
-                    $attemptsToExpire[] = $attempt->fresh();
-                }
+                    $isPotentiallyInFlight = in_array($attempt->state, [
+                        PaymentAttempt::STATE_PROCESSING,
+                        PaymentAttempt::STATE_UNCERTAIN,
+                    ], true) || (
+                        $attempt->provider_checkout_session_id === null
+                        && ! $unclaimedCreation
+                    );
+                    if ($isPotentiallyInFlight && ! $confirmPaymentRisk) {
+                        return ApprovedBookingCancellationOutcome::CONFIRMATION_REQUIRED;
+                    }
 
-                if ($attempts !== []) {
-                    $offer->update(['state' => PaymentOffer::STATE_PROCESSING]);
+                    if ($attempt->provider_checkout_session_id !== null) {
+                        $attemptsToExpire[$attempt->id] = $attempt;
+                    } else {
+                        $riskAttemptIds[] = $attempt->id;
+                    }
                 }
             }
 
-            return $attemptsToExpire;
+            foreach ($unclaimedAttempts as $attemptId) {
+                PaymentAttempt::query()->whereKey($attemptId)->update([
+                    'state' => PaymentAttempt::STATE_CANCELLED,
+                ]);
+            }
+
+            foreach ($attemptsToExpire as $attempt) {
+                $attempt->update([
+                    'state' => PaymentAttempt::STATE_PROCESSING,
+                    'processing_at' => now(),
+                    'failure_code' => self::OWNER_CANCELLATION_PENDING,
+                ]);
+                $offers->firstWhere('id', $attempt->payment_offer_id)?->update([
+                    'state' => PaymentOffer::STATE_PROCESSING,
+                ]);
+                $attemptsToExpire[$attempt->id] = $attempt->fresh();
+            }
+
+            foreach ($riskAttemptIds as $attemptId) {
+                $attempt = PaymentAttempt::query()->whereKey($attemptId)->lockForUpdate()->firstOrFail();
+                $attempt->update(['failure_code' => self::OWNER_CANCELLATION_PENDING]);
+                $offers->firstWhere('id', $attempt->payment_offer_id)?->update([
+                    'state' => PaymentOffer::STATE_PROCESSING,
+                ]);
+            }
+
+            return [
+                'attempts_to_expire' => $attemptsToExpire,
+                'attempt_states' => $attemptStates,
+            ];
         });
 
-        if ($attemptsToExpire === null) {
-            return false;
+        if ($preparation instanceof ApprovedBookingCancellationOutcome) {
+            return $preparation;
         }
 
+        $providerResults = [];
         $confirmedStatuses = [];
-        foreach ($attemptsToExpire as $attempt) {
-            $status = $this->paymentGateway->expireCheckout($attempt);
-            if (! in_array($status, [
+        foreach ($preparation['attempts_to_expire'] as $attempt) {
+            try {
+                $status = $this->paymentGateway->expireCheckout($attempt);
+            } catch (PaymentGatewayException $exception) {
+                Log::warning('Owner requested cancellation while the Stripe payment status is uncertain.', [
+                    'booking_id' => $bookingId,
+                    'payment_offer_id' => $attempt->payment_offer_id,
+                    'payment_attempt_id' => $attempt->id,
+                    'provider_code' => $exception->providerCode,
+                ]);
+                $providerResults[$attempt->id] = 'unavailable';
+                if (! $confirmPaymentRisk) {
+                    return ApprovedBookingCancellationOutcome::CONFIRMATION_REQUIRED;
+                }
+
+                continue;
+            }
+
+            if ($status === PaymentStatus::SUCCEEDED) {
+                return ApprovedBookingCancellationOutcome::PAYMENT_SUCCEEDED;
+            }
+
+            $providerResults[$attempt->id] = $status->value;
+            if (in_array($status, [
                 PaymentStatus::EXPIRED,
                 PaymentStatus::FAILED,
                 PaymentStatus::CANCELLED,
             ], true)) {
-                return false;
+                $confirmedStatuses[$attempt->id] = $status;
+            } elseif (! $confirmPaymentRisk) {
+                return ApprovedBookingCancellationOutcome::CONFIRMATION_REQUIRED;
             }
-
-            $confirmedStatuses[$attempt->id] = $status;
         }
 
-        return $this->availabilityLockService->synchronize(function () use ($bookingId, $confirmedStatuses): bool {
+        return $this->availabilityLockService->synchronize(function () use (
+            $bookingId,
+            $actorUserId,
+            $confirmPaymentRisk,
+            $preparation,
+            $providerResults,
+            $confirmedStatuses,
+        ): ApprovedBookingCancellationOutcome {
             $booking = Booking::query()->whereKey($bookingId)->lockForUpdate()->firstOrFail();
             $offers = PaymentOffer::query()
                 ->where('booking_id', $booking->id)
@@ -651,7 +723,13 @@ class PaymentOfferService
                 ->get();
 
             if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
-                return false;
+                return ApprovedBookingCancellationOutcome::BLOCKED;
+            }
+            if ($attempts->contains(fn (PaymentAttempt $attempt): bool => (
+                $attempt->state === PaymentAttempt::STATE_PAID
+                && ($preparation['attempt_states'][$attempt->id] ?? null) !== PaymentAttempt::STATE_PAID
+            ))) {
+                return ApprovedBookingCancellationOutcome::PAYMENT_SUCCEEDED;
             }
 
             foreach ($confirmedStatuses as $attemptId => $status) {
@@ -664,7 +742,7 @@ class PaymentOfferService
                     || $offer->state === PaymentOffer::STATE_PAID
                     || $offer->state === PaymentOffer::STATE_CONFLICT
                 ) {
-                    return false;
+                    return ApprovedBookingCancellationOutcome::BLOCKED;
                 }
 
                 $attempt->update([
@@ -677,6 +755,19 @@ class PaymentOfferService
                 ]);
             }
 
+            $riskRemains = false;
+            $auditAttempts = [];
+            foreach ($attempts as $attempt) {
+                $beforeState = $preparation['attempt_states'][$attempt->id] ?? $attempt->state;
+                $auditAttempts[] = [
+                    'attempt_id' => $attempt->id,
+                    'state_before_cancellation' => $beforeState,
+                    'state_after_cancellation' => $attempt->state,
+                    'provider_status' => $providerResults[$attempt->id] ?? null,
+                ];
+                $riskRemains = $riskRemains || in_array($attempt->state, self::ACTIVE_ATTEMPT_STATES, true);
+            }
+
             foreach ($offers as $offer) {
                 if (in_array($offer->state, [
                     PaymentOffer::STATE_PAID,
@@ -686,9 +777,19 @@ class PaymentOfferService
                     continue;
                 }
 
+                $offerAttempts = $attempts->where('payment_offer_id', $offer->id);
                 $offer->update([
                     'state' => PaymentOffer::STATE_CANCELLED,
                     'revoked_at' => $offer->revoked_at ?? now(),
+                    'cancellation_confirmed_by' => $actorUserId,
+                    'cancellation_confirmed_at' => now(),
+                    'cancellation_snapshot' => [
+                        'risk_confirmed' => $confirmPaymentRisk,
+                        'risk_remains' => $riskRemains,
+                        'attempts' => $auditAttempts,
+                        'offer_state_before_cancellation' => $offer->getOriginal('state'),
+                        'attempts_for_offer' => $offerAttempts->modelKeys(),
+                    ],
                 ]);
             }
 
@@ -696,7 +797,9 @@ class PaymentOfferService
                 $booking->update(['canceled_at' => now()]);
             }
 
-            return true;
+            return $riskRemains
+                ? ApprovedBookingCancellationOutcome::CANCELLED_WITH_PAYMENT_RISK
+                : ApprovedBookingCancellationOutcome::CANCELLED;
         });
     }
 

@@ -19,7 +19,7 @@ use App\Models\Person;
 use App\Models\User;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
-use App\Services\Payments\PaymentGatewayException;
+use App\Services\Payments\ApprovedBookingCancellationOutcome;
 use App\Services\Payments\PaymentOfferService;
 use App\Services\TelegramBookingMessageBuilder;
 use App\Services\TelegramService;
@@ -29,7 +29,6 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\View\View;
@@ -261,27 +260,30 @@ class BookingController extends Controller
         return redirect()->route('admin.bookings.index')->with('success', 'Prenotazione eliminata.');
     }
 
-    public function cancel(Booking $prenotazioni, PaymentOfferService $paymentOffers): RedirectResponse
-    {
-        try {
-            $cancelled = $paymentOffers->cancelApprovedBooking($prenotazioni->id);
-        } catch (PaymentGatewayException $exception) {
-            Log::warning('Approved booking cancellation could not invalidate its Stripe checkout.', [
-                'booking_id' => $prenotazioni->id,
-                'provider_code' => $exception->providerCode,
-            ]);
+    public function cancel(
+        Booking $prenotazioni,
+        Request $request,
+        PaymentOfferService $paymentOffers,
+    ): RedirectResponse {
+        $outcome = $paymentOffers->cancelApprovedBooking(
+            $prenotazioni->id,
+            (int) $request->user()->id,
+            $request->boolean('confirm_payment_risk'),
+        );
 
-            return redirect()->back()->with(
-                'error',
-                'Impossibile annullare: non è stato possibile verificare o invalidare la sessione Stripe. Prenotazione e date restano attive; riprovare dopo la riconciliazione.',
-            );
-        }
-
-        if (! $cancelled) {
-            return redirect()->back()->with('error', 'Impossibile liberare le date: il pagamento è in corso, incerto o in conflitto. Riconciliare prima di annullare.');
-        }
-
-        return redirect()->back()->with('success', 'Prenotazione segnata come cancellata. Giorni liberati.');
+        return match ($outcome) {
+            ApprovedBookingCancellationOutcome::CANCELLED => redirect()->back()
+                ->with('success', 'Prenotazione segnata come cancellata. Giorni liberati.'),
+            ApprovedBookingCancellationOutcome::CANCELLED_WITH_PAYMENT_RISK => redirect()->back()
+                ->with('warning', 'Prenotazione cancellata e giorni liberati, ma un pagamento Stripe resta incerto. Verifica Stripe: se l’incasso si completa, effettua manualmente il rimborso.'),
+            ApprovedBookingCancellationOutcome::CONFIRMATION_REQUIRED => redirect()->route('admin.bookings.edit', $prenotazioni)
+                ->with('error', 'Stripe non può confermare che il pagamento sia terminato. La prenotazione resta attiva; puoi scegliere esplicitamente di assumerti il rischio di cancellare e liberare le date.')
+                ->with('confirm_payment_risk_required', true),
+            ApprovedBookingCancellationOutcome::PAYMENT_SUCCEEDED => redirect()->back()
+                ->with('error', 'Stripe segnala un pagamento riuscito. La prenotazione non è stata cancellata; riconcilia il pagamento prima di procedere.'),
+            ApprovedBookingCancellationOutcome::BLOCKED => redirect()->back()
+                ->with('error', 'Impossibile cancellare: esiste un pagamento o evento Stripe da riconciliare. Prenotazione e date restano attive.'),
+        };
     }
 
     private function hasPaymentRisk(Booking $booking): bool

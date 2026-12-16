@@ -23,7 +23,7 @@
                     @else
                         <span class="badge badge--booked">Attiva</span>
                         <form method="POST" action="{{ route('admin.bookings.cancel', $booking) }}"
-                              onsubmit="return confirm('Segnare la prenotazione come cancellata e liberare i giorni? La sessione Stripe aperta verrà invalidata prima della cancellazione. Se il pagamento è in corso o incerto, la cancellazione verrà bloccata.')">
+                              onsubmit="return confirm('Segnare la prenotazione come cancellata e liberare i giorni? La sessione Stripe verrà invalidata prima della cancellazione. Se il pagamento è in corso o incerto, ti verrà chiesta una conferma esplicita.')">
                             @csrf
                             @method('PATCH')
                             <button type="submit" class="btn btn--accent btn--sm">Segna cancellata</button>
@@ -32,6 +32,21 @@
                 </div>
             @endif
         </div>
+
+        @if (session('confirm_payment_risk_required') && $booking->exists && ! $booking->isCanceled())
+            <div class="flash flash--error" role="alert">
+                <strong>Pagamento Stripe in corso o non verificabile.</strong>
+                Se continui, la prenotazione verrà cancellata e le date liberate anche se Stripe potrebbe completare l’incasso. In quel caso dovrai disporre manualmente il rimborso; la prenotazione non verrà confermata automaticamente.
+                <form method="POST" action="{{ route('admin.bookings.cancel', $booking) }}"
+                      style="margin-top:.75rem"
+                      onsubmit="return confirm('Confermi di assumerti il rischio? La prenotazione verrà cancellata e le date liberate. Se Stripe incassa, dovrai effettuare manualmente il rimborso.')">
+                    @csrf
+                    @method('PATCH')
+                    <input type="hidden" name="confirm_payment_risk" value="1">
+                    <button type="submit" class="btn btn--accent btn--sm">Confermo: cancella nonostante il rischio Stripe</button>
+                </form>
+            </div>
+        @endif
 
         <div class="a-card">
             <div class="a-card__title">{{ $booking->exists ? 'Modifica prenotazione' : 'Nuova prenotazione' }}</div>
