@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Payments;
 
+use App\Mail\BookingPaymentReceivedMail;
 use App\Mail\PaymentOperationsAlertMail;
+use App\Mail\StripeBookingHostKeeperMail;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentDispute;
@@ -430,24 +432,62 @@ class PaymentAlertService
         $payload = $notification->payload ?? [];
 
         if ($notification->channel === 'email') {
-            $recipient = $notification->recipient ?? User::paymentOwner()?->email;
-            if (! is_string($recipient) || $recipient === '') {
+            $recipient = $notification->recipient;
+            if (! is_string($recipient) || trim($recipient) === '') {
+                $recipient = match ($notification->notification_type) {
+                    'stripe_guest_confirmation' => $notification->booking?->person?->email,
+                    'stripe_owner_notice' => User::paymentOwner()?->email,
+                    'stripe_host_keeper_summary' => null,
+                    default => User::paymentOwner()?->email,
+                };
+            }
+
+            if (! is_string($recipient) || trim($recipient) === '') {
                 $this->markFailed($notification, 'email_recipient_not_configured');
 
                 return;
             }
+            $recipient = trim($recipient);
 
-            if ($notification->recipient === null) {
+            if (! is_string($notification->recipient) || trim($notification->recipient) === '') {
                 $notification->update(['recipient' => $recipient]);
             }
 
             try {
-                Mail::to($recipient)->send(new PaymentOperationsAlertMail(
-                    (string) ($payload['subject'] ?? 'Azione richiesta: pagamenti Stripe'),
-                    (string) ($payload['message'] ?? 'È necessaria una verifica dei pagamenti.'),
-                ));
+                if ($notification->notification_type === 'stripe_guest_confirmation') {
+                    $notification->loadMissing(['booking.person', 'offer', 'attempt']);
+                    if ($notification->booking === null || $notification->offer === null || $notification->attempt === null) {
+                        $this->markFailed($notification, 'payment_confirmation_context_missing');
+
+                        return;
+                    }
+
+                    Mail::to($recipient)
+                        ->locale($this->notificationLocale($payload))
+                        ->send(new BookingPaymentReceivedMail(
+                            $notification->booking,
+                            $notification->offer,
+                            $notification->attempt,
+                        ));
+                } elseif ($notification->notification_type === 'stripe_host_keeper_summary') {
+                    $notification->loadMissing(['booking.person']);
+                    if ($notification->booking === null) {
+                        $this->markFailed($notification, 'host_keeper_booking_missing');
+
+                        return;
+                    }
+
+                    Mail::to($recipient)
+                        ->locale($this->notificationLocale($payload))
+                        ->send(new StripeBookingHostKeeperMail($notification->booking));
+                } else {
+                    Mail::to($recipient)->send(new PaymentOperationsAlertMail(
+                        (string) ($payload['subject'] ?? 'Azione richiesta: pagamenti Stripe'),
+                        (string) ($payload['message'] ?? 'È necessaria una verifica dei pagamenti.'),
+                    ));
+                }
             } catch (TransportExceptionInterface $exception) {
-                Log::warning('Payment alert email delivery failed.', [
+                Log::warning('Payment notification email delivery failed.', [
                     'outbox_id' => $notification->id,
                     'exception' => $exception::class,
                 ]);
@@ -485,17 +525,38 @@ class PaymentAlertService
         $this->markFailed($notification, 'unsupported_notification_channel');
     }
 
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function notificationLocale(array $payload): string
+    {
+        $locale = $payload['locale'] ?? 'it';
+
+        return is_string($locale) && in_array($locale, ['it', 'en', 'fr', 'de'], true)
+            ? $locale
+            : 'it';
+    }
+
     private function markSent(PaymentNotificationOutbox $notification): void
     {
-        PaymentNotificationOutbox::query()
-            ->whereKey($notification->id)
-            ->where('state', 'processing')
-            ->update([
-                'state' => 'sent',
-                'processing_at' => null,
-                'sent_at' => now(),
-                'last_error' => null,
-            ]);
+        DB::transaction(function () use ($notification): void {
+            $sentAt = now();
+            $updated = PaymentNotificationOutbox::query()
+                ->whereKey($notification->id)
+                ->where('state', 'processing')
+                ->update([
+                    'state' => 'sent',
+                    'processing_at' => null,
+                    'sent_at' => $sentAt,
+                    'last_error' => null,
+                ]);
+
+            if ($updated === 1 && $notification->notification_type === 'stripe_guest_confirmation' && $notification->booking_id !== null) {
+                Booking::query()
+                    ->whereKey($notification->booking_id)
+                    ->update(['payment_received_sent_at' => $sentAt]);
+            }
+        });
     }
 
     private function markFailed(PaymentNotificationOutbox $notification, string $reason): void
@@ -511,7 +572,7 @@ class PaymentAlertService
                 'last_error' => $reason,
             ]);
 
-        Log::warning('Payment alert notification delivery failed.', [
+        Log::warning('Payment notification delivery failed.', [
             'outbox_id' => $notification->id,
             'channel' => $notification->channel,
             'reason' => $reason,

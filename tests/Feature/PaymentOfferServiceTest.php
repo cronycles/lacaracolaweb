@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Mail\BookingPaymentReceivedMail;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentNotificationOutbox;
 use App\Models\PaymentOffer;
 use App\Models\Person;
 use App\Models\PricingRule;
@@ -15,6 +17,7 @@ use App\Services\Payments\PaymentOfferService;
 use App\Services\PricingQuoteService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\ValidationException;
 use LogicException;
 use Tests\TestCase;
@@ -274,6 +277,25 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertSame(PaymentOffer::STATE_PAID, $offer->fresh()->state);
         $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
         $this->assertSame('booked', $booking->availabilityBlock->reason);
+        $this->assertDatabaseCount('payment_notification_outbox', 2);
+        $this->assertDatabaseHas('payment_notification_outbox', [
+            'payment_attempt_id' => $attempt->id,
+            'notification_type' => 'stripe_guest_confirmation',
+            'recipient' => 'mario@example.test',
+            'state' => 'pending',
+        ]);
+        $this->assertDatabaseHas('payment_notification_outbox', [
+            'payment_attempt_id' => $attempt->id,
+            'notification_type' => 'stripe_owner_notice',
+            'recipient' => null,
+            'state' => 'pending',
+        ]);
+
+        Mail::fake();
+        config(['services.telegram.token' => '']);
+        $this->artisan('payments:alerts')->assertSuccessful();
+        Mail::assertSent(BookingPaymentReceivedMail::class, fn (BookingPaymentReceivedMail $mail): bool => $mail->hasTo('mario@example.test')
+            && $mail->paymentOffer?->amount_cents === $offer->amount_cents);
     }
 
     public function test_amount_mismatch_does_not_finalize_a_payment_attempt(): void
@@ -333,6 +355,7 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertSame(PaymentOffer::STATE_CONFLICT, $offer->fresh()->state);
         $this->assertDatabaseCount('bookings', 0);
         $this->assertDatabaseCount('availability_blocks', 1);
+        $this->assertSame(0, PaymentNotificationOutbox::query()->count());
     }
 
     public function test_verified_payment_with_a_new_availability_conflict_is_recorded_without_conversion(): void
@@ -361,6 +384,17 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertNull($offer->fresh()->booking_id);
         $this->assertSame('pending_payment', AvailabilityBlock::firstOrFail()->reason);
         $this->assertSame(1, Booking::count());
+        $this->assertSame(0, PaymentNotificationOutbox::query()->count());
+    }
+
+    public function test_failed_or_abandoned_direct_attempt_does_not_queue_final_communications(): void
+    {
+        $offer = $this->createOffer();
+        $service = app(PaymentOfferService::class);
+        $attempt = $service->startAttempt($offer->id);
+        $service->markAttemptFailed($attempt->id, 'declined');
+
+        $this->assertSame(0, PaymentNotificationOutbox::query()->count());
     }
 
     private function createOffer(array $overrides = []): PaymentOffer

@@ -139,6 +139,13 @@ deadline as overdue while keeping the booking dates blocked. Requests from befor
 Stripe activation, manual bookings, imports, and previously sent bank-transfer
 confirmations retain the existing confirmation and host-keeper controls.
 
+After a verified, non-conflicting Stripe payment, the scheduled outbox delivers
+the localized guest payment confirmation with check-in and address details, an
+owner notice, and a separate operational email to each host keeper. The host-
+keeper message contains guest contact and stay details but no payment amount.
+Conflicted, unverified, and abandoned payments do not send final confirmations;
+failed deliveries remain visible on the accounting payment-alert page for retry.
+
 ## Admin payment alerts
 
 The accounting-visible payment alert page is rendered by

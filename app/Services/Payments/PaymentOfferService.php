@@ -10,7 +10,9 @@ use App\Models\Booking;
 use App\Models\BookingRequest;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentEventInbox;
+use App\Models\PaymentNotificationOutbox;
 use App\Models\PaymentOffer;
+use App\Models\User;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\BookingCreationService;
@@ -1219,9 +1221,103 @@ class PaymentOfferService
                 'booking_id' => $booking->id,
                 'completed_at' => now(),
             ]);
+            $this->queueVerifiedPaymentNotifications($offer, $attempt, $booking);
 
             return $booking;
         });
+    }
+
+    private function queueVerifiedPaymentNotifications(
+        PaymentOffer $offer,
+        PaymentAttempt $attempt,
+        Booking $booking,
+    ): void {
+        $booking->loadMissing('person');
+        $locale = in_array($offer->locale, (array) config('routes.locales', []), true)
+            ? $offer->locale
+            : 'it';
+
+        $this->queueFinalPaymentEmail(
+            'stripe_guest_confirmation',
+            $booking->person?->email,
+            $offer,
+            $attempt,
+            $booking,
+            ['locale' => $locale],
+        );
+
+        $paidAt = $attempt->paid_at?->copy()->setTimezone(config('app.timezone'))?->format('d/m/Y H:i') ?? 'non disponibile';
+        $ownerMessage = implode("\n", [
+            'Pagamento Stripe verificato per la prenotazione #'.$booking->id.'.',
+            'Ospite: '.$booking->person?->full_name,
+            'Soggiorno: '.$booking->checkin->format('d/m/Y').' – '.$booking->checkout->format('d/m/Y').'.',
+            'Importo casa pagato online: € '.number_format($offer->amount_cents / 100, 2, ',', '.').'.',
+            'Pagamento registrato il '.$paidAt.'.',
+            'Apri la prenotazione: '.route('admin.bookings.show', $booking),
+        ]);
+        $this->queueFinalPaymentEmail(
+            'stripe_owner_notice',
+            User::paymentOwner()?->email,
+            $offer,
+            $attempt,
+            $booking,
+            [
+                'subject' => 'Pagamento Stripe verificato — La Caracola',
+                'message' => $ownerMessage,
+                'locale' => $locale,
+            ],
+        );
+
+        User::query()
+            ->whereHas('role', fn ($query) => $query->where('name', 'host_keeper'))
+            ->whereNotNull('email')
+            ->orderBy('id')
+            ->pluck('email')
+            ->filter(fn (mixed $email): bool => is_string($email) && trim($email) !== '')
+            ->unique()
+            ->each(fn (string $email) => $this->queueFinalPaymentEmail(
+                'stripe_host_keeper_summary',
+                $email,
+                $offer,
+                $attempt,
+                $booking,
+                ['locale' => $locale],
+            ));
+    }
+
+    /**
+     * @param  array<string, string>  $payload
+     */
+    private function queueFinalPaymentEmail(
+        string $type,
+        ?string $recipient,
+        PaymentOffer $offer,
+        PaymentAttempt $attempt,
+        Booking $booking,
+        array $payload,
+    ): void {
+        $recipient = $recipient === null ? null : trim($recipient);
+        $recipient = $recipient === '' ? null : $recipient;
+        $recipientKey = $recipient === null ? 'missing' : mb_strtolower($recipient);
+        $idempotencyKey = 'stripe-final:'.hash(
+            'sha256',
+            implode(':', [(string) $attempt->id, $type, $recipientKey]),
+        );
+
+        PaymentNotificationOutbox::query()->firstOrCreate(
+            ['idempotency_key' => $idempotencyKey],
+            [
+                'payment_offer_id' => $offer->id,
+                'payment_attempt_id' => $attempt->id,
+                'booking_id' => $booking->id,
+                'notification_type' => $type,
+                'channel' => 'email',
+                'recipient' => $recipient,
+                'state' => 'pending',
+                'payload' => $payload,
+                'available_at' => now(),
+            ],
+        );
     }
 
     /**

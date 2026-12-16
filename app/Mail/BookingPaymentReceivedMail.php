@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Mail;
 
 use App\Models\Booking;
+use App\Models\PaymentAttempt;
+use App\Models\PaymentOffer;
 use App\Models\User;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Address;
@@ -19,6 +21,8 @@ class BookingPaymentReceivedMail extends Mailable
 
     public readonly string $checkinUrl;
 
+    public readonly string $formattedStripeAmount;
+
     public readonly string $address;
 
     public readonly array $mapLinks;
@@ -26,12 +30,30 @@ class BookingPaymentReceivedMail extends Mailable
     /** @var Collection<int, User> */
     public readonly Collection $hostKeepers;
 
-    public function __construct(public readonly Booking $booking)
-    {
+    public function __construct(
+        public readonly Booking $booking,
+        public readonly ?PaymentOffer $paymentOffer = null,
+        public readonly ?PaymentAttempt $paymentAttempt = null,
+    ) {
         $this->booking->loadMissing('person');
 
         $token = $booking->checkin_token ?: $booking->generateCheckinToken();
         $this->checkinUrl = route('checkin.show', $token);
+        $formattedStripeAmount = '';
+        if ($paymentOffer !== null) {
+            [$decimalSeparator, $thousandsSeparator] = match ($paymentOffer->locale) {
+                'en' => ['.', ','],
+                'fr' => [',', ' '],
+                default => [',', '.'],
+            };
+            $formattedStripeAmount = number_format(
+                $paymentOffer->amount_cents / 100,
+                2,
+                $decimalSeparator,
+                $thousandsSeparator,
+            );
+        }
+        $this->formattedStripeAmount = $formattedStripeAmount;
 
         $address = config('apartment.address', []);
         $this->address = implode(', ', array_filter([
@@ -58,7 +80,9 @@ class BookingPaymentReceivedMail extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: 'Pagamento ricevuto — La Caracola',
+            subject: $this->paymentOffer === null
+                ? 'Pagamento ricevuto — La Caracola'
+                : __('app.stripe_payment_confirmation_subject'),
             bcc: [new Address(config('apartment.email'))],
         );
     }
@@ -66,7 +90,9 @@ class BookingPaymentReceivedMail extends Mailable
     public function content(): Content
     {
         return new Content(
-            view: 'emails.booking-payment-received',
+            view: $this->paymentOffer === null
+                ? 'emails.booking-payment-received'
+                : 'emails.stripe-payment-confirmed',
         );
     }
 }

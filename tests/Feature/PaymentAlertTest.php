@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Mail\BookingPaymentReceivedMail;
 use App\Mail\PaymentOperationsAlertMail;
+use App\Mail\StripeBookingHostKeeperMail;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentNotificationOutbox;
@@ -13,13 +15,16 @@ use App\Models\Person;
 use App\Models\Role;
 use App\Models\Setting;
 use App\Models\User;
+use App\Services\Payments\PaymentOfferService;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Mail\PendingMail;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use Symfony\Component\Mailer\Exception\TransportException;
 use Tests\TestCase;
 
 class PaymentAlertTest extends TestCase
@@ -155,12 +160,182 @@ class PaymentAlertTest extends TestCase
             ->assertSee('provider_unavailable');
     }
 
+    public function test_verified_approved_payment_sends_one_localized_message_to_each_recipient(): void
+    {
+        $owner = $this->createOwner();
+        $keeperRole = Role::query()->where('name', 'host_keeper')->firstOrFail();
+        $keepers = collect([
+            User::factory()->create(['role_id' => $keeperRole->id, 'email' => 'keeper-one@example.test']),
+            User::factory()->create(['role_id' => $keeperRole->id, 'email' => 'keeper-two@example.test']),
+        ]);
+        [$booking, $offer, $attempt] = $this->createApprovedPaymentContext();
+        $service = app(PaymentOfferService::class);
+
+        $confirmedBooking = $service->finalizeVerifiedPayment(
+            $attempt->id,
+            $offer->amount_cents,
+            'EUR',
+            now()->subMinute(),
+        );
+        $repeatedBooking = $service->finalizeVerifiedPayment(
+            $attempt->id,
+            $offer->amount_cents,
+            'EUR',
+            now()->subMinute(),
+        );
+
+        $this->assertTrue($booking->is($confirmedBooking));
+        $this->assertTrue($booking->is($repeatedBooking));
+        $this->artisan('payments:alerts')->assertSuccessful();
+
+        $this->assertDatabaseCount('payment_notification_outbox', 4);
+        $this->assertSame(1, PaymentNotificationOutbox::query()
+            ->where('notification_type', 'stripe_guest_confirmation')
+            ->where('state', 'sent')
+            ->count());
+        $this->assertSame(1, PaymentNotificationOutbox::query()
+            ->where('notification_type', 'stripe_owner_notice')
+            ->where('state', 'sent')
+            ->count());
+        $this->assertSame(2, PaymentNotificationOutbox::query()
+            ->where('notification_type', 'stripe_host_keeper_summary')
+            ->where('state', 'sent')
+            ->count());
+        $this->assertNotNull($booking->fresh()->payment_received_sent_at);
+
+        Mail::assertSent(BookingPaymentReceivedMail::class, function (BookingPaymentReceivedMail $mail) use ($booking): bool {
+            return $mail->hasTo('stripe-guest@example.test')
+                && $mail->hasBcc(config('apartment.email'))
+                && $mail->booking->is($booking)
+                && $mail->paymentOffer?->amount_cents === 65025
+                && str_contains($mail->render(), 'Payment received, booking confirmed');
+        });
+        Mail::assertSent(PaymentOperationsAlertMail::class, function (PaymentOperationsAlertMail $mail) use ($owner): bool {
+            return $mail->hasTo($owner->email)
+                && str_contains($mail->render(), '€ 650,25');
+        });
+        Mail::assertSent(StripeBookingHostKeeperMail::class, 2);
+
+        foreach ($keepers as $keeper) {
+            Mail::assertSent(StripeBookingHostKeeperMail::class, fn (StripeBookingHostKeeperMail $mail): bool => $mail->hasTo($keeper->email)
+                && $mail->booking->is($booking));
+        }
+
+        $hostKeeperMail = new StripeBookingHostKeeperMail($booking);
+        $hostKeeperHtml = $hostKeeperMail->render();
+        $this->assertStringNotContainsString('650.25', $hostKeeperHtml);
+        $this->assertStringNotContainsString('650,25', $hostKeeperHtml);
+
+        foreach (['it', 'en', 'fr', 'de'] as $locale) {
+            $guestHtml = (new BookingPaymentReceivedMail($booking, $offer, $attempt->fresh()))
+                ->locale($locale)
+                ->render();
+            $hostKeeperHtml = (new StripeBookingHostKeeperMail($booking))
+                ->locale($locale)
+                ->render();
+
+            $this->assertStringContainsString(__('app.stripe_payment_confirmation_title', [], $locale), $guestHtml);
+            $this->assertStringContainsString(__('app.stripe_host_keeper_title', [], $locale), $hostKeeperHtml);
+        }
+    }
+
+    public function test_failed_guest_confirmation_delivery_is_retryable_without_repeating_the_payment(): void
+    {
+        [$booking, $offer, $attempt] = $this->createApprovedPaymentContext();
+        app(PaymentOfferService::class)->finalizeVerifiedPayment(
+            $attempt->id,
+            $offer->amount_cents,
+            'EUR',
+            now(),
+        );
+        $notification = PaymentNotificationOutbox::query()
+            ->where('notification_type', 'stripe_guest_confirmation')
+            ->firstOrFail();
+
+        $mailManager = app('mail.manager');
+        $pendingMail = \Mockery::mock(PendingMail::class);
+        $pendingMail->shouldReceive('locale')->once()->with('en')->andReturnSelf();
+        $pendingMail->shouldReceive('send')->once()->andThrow(new TransportException('SMTP unavailable.'));
+        Mail::shouldReceive('to')
+            ->once()
+            ->with('stripe-guest@example.test')
+            ->andReturn($pendingMail);
+
+        $this->artisan('payments:alerts')->assertSuccessful();
+        $this->assertSame('failed', $notification->fresh()->state);
+        $this->assertSame('email_delivery_failed', $notification->fresh()->last_error);
+        $this->assertSame(1, $notification->fresh()->delivery_attempts);
+        $this->assertNull($booking->fresh()->payment_received_sent_at);
+
+        $notification->update(['available_at' => now()->subMinute()]);
+        $this->assertTrue($notification->fresh()->available_at->lte(now()));
+        Mail::swap($mailManager);
+        Mail::fake();
+        $this->artisan('payments:alerts')->assertSuccessful();
+
+        $this->assertSame(2, $notification->fresh()->delivery_attempts, (string) $notification->fresh()->last_error);
+        $this->assertSame('sent', $notification->fresh()->state, (string) $notification->fresh()->last_error);
+        $this->assertNotNull($booking->fresh()->payment_received_sent_at);
+        $this->assertTrue($booking->fresh()->income_paid);
+        Mail::assertSent(BookingPaymentReceivedMail::class, fn (BookingPaymentReceivedMail $mail): bool => $mail->hasTo('stripe-guest@example.test'));
+    }
+
     private function createOwner(array $attributes = []): User
     {
         return User::factory()->create(array_merge([
             'role_id' => Role::query()->where('name', 'host_owner')->value('id'),
             'payment_enabled' => true,
         ], $attributes));
+    }
+
+    /**
+     * @return array{Booking, PaymentOffer, PaymentAttempt}
+     */
+    private function createApprovedPaymentContext(): array
+    {
+        $person = Person::create([
+            'first_name' => 'Stripe',
+            'last_name' => 'Guest',
+            'email' => 'stripe-guest@example.test',
+            'phone' => '3331234567',
+            'phone_prefix' => '+39',
+        ]);
+        $booking = Booking::create([
+            'person_id' => $person->id,
+            'checkin' => '2030-07-20',
+            'checkout' => '2030-07-23',
+            'adults' => 2,
+            'source' => 'form',
+            'locale' => 'en',
+            'income_amount' => '650.25',
+            'income_paid' => false,
+        ]);
+        $offer = PaymentOffer::create([
+            'booking_id' => $booking->id,
+            'flow' => PaymentOffer::FLOW_APPROVED_REQUEST,
+            'state' => PaymentOffer::STATE_OPEN,
+            'public_token_hash' => hash('sha256', Str::random(64)),
+            'idempotency_key' => (string) Str::uuid(),
+            'checkin' => $booking->checkin,
+            'checkout' => $booking->checkout,
+            'amount_cents' => 65025,
+            'currency' => 'EUR',
+            'locale' => 'en',
+            'policy_snapshot' => [],
+            'sent_at' => now(),
+        ]);
+        $attempt = PaymentAttempt::create([
+            'payment_offer_id' => $offer->id,
+            'provider' => 'stripe',
+            'state' => PaymentAttempt::STATE_PROCESSING,
+            'provider_idempotency_key' => (string) Str::uuid(),
+            'livemode' => false,
+            'amount_cents' => 65025,
+            'currency' => 'EUR',
+            'processing_at' => now(),
+        ]);
+
+        return [$booking, $offer, $attempt];
     }
 
     private function createProcessingAttempt(Carbon $processingAt): PaymentAttempt
