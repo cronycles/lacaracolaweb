@@ -71,4 +71,14 @@ class PaymentAttempt extends Model
     {
         return $this->hasMany(PaymentEventInbox::class);
     }
+
+    public function refunds(): HasMany
+    {
+        return $this->hasMany(PaymentRefund::class);
+    }
+
+    public function disputes(): HasMany
+    {
+        return $this->hasMany(PaymentDispute::class);
+    }
 }

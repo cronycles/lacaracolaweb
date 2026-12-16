@@ -17,6 +17,7 @@ class PaymentReconciliationService
     public function __construct(
         private readonly PaymentGatewayInterface $gateway,
         private readonly PaymentWebhookService $webhooks,
+        private readonly PaymentFinancialSyncService $financials,
         private readonly PaymentOfferService $offers,
         private readonly AvailabilityLockService $availabilityLock,
     ) {}
@@ -50,6 +51,12 @@ class PaymentReconciliationService
                     PaymentAttempt::STATE_PROCESSING,
                     PaymentAttempt::STATE_UNCERTAIN,
                 ])->orWhere(function ($query): void {
+                    $query->where('state', PaymentAttempt::STATE_PAID)
+                        ->where(function ($query): void {
+                            $query->whereNull('provider_snapshot->financial_sync_attempted_at')
+                                ->orWhere('provider_snapshot->financial_sync_attempted_at', '<', now()->subDay()->toIso8601String());
+                        });
+                })->orWhere(function ($query): void {
                     $query->whereIn('state', [
                         PaymentAttempt::STATE_FAILED,
                         PaymentAttempt::STATE_CANCELLED,
@@ -95,6 +102,17 @@ class PaymentReconciliationService
 
         if ($inbox !== null && $event === null) {
             $this->recordError($attemptId, $inbox, 'invalid_stored_event');
+
+            return;
+        }
+
+        if ($event !== null && $this->webhooks->isFinancialEvent($event)) {
+            $this->financials->synchronize($attemptId, $inbox, $event);
+
+            return;
+        }
+        if ($event === null && $attempt->state === PaymentAttempt::STATE_PAID) {
+            $this->financials->synchronize($attemptId);
 
             return;
         }

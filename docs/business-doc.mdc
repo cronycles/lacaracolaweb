@@ -173,7 +173,7 @@ repeats the stay contact, house address with map links, cancellation deadline, a
     - restore is allowed only without conflicts,
     - physical deletion also removes linked availability block.
     - the booking amount may include cleaning, linen and/or parking; new bookings default to no inclusions except website-request conversions, which include cleaning and linen by default. An included parking receipt follows the booking receipt's status and date.
-    - accounting records booking and separate parking income, and cleaning and linen expenses, only when their payment check and date are present. Cleaning and linen never create separate income. The booking's indicative net is the booking amount plus separate parking minus cleaning and linen, regardless of payment status.
+    - accounting records booking and separate parking income, and cleaning and linen expenses, only when their payment check and date are present. Cleaning and linen never create separate income. Verified Stripe payments show gross, fee, net proceeds, refunds, and disputes separately to users with `view_accounting`; known fees are separate accounting expenses, while successful refunds are dated negative income adjustments and do not change parking/service payment flags. Missing Stripe settlement details remain pending, never zero. The booking's indicative net is the booking amount plus separate parking minus cleaning and linen, regardless of payment status.
     - booking emails use the booking amount as the house total and identify parking as included, already paid, or payable locally; public quotes are unaffected.
 - Guest reporting to Alloggiati Web:
   - the normal draft test validates with the booking's real dates without sending;

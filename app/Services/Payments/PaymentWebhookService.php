@@ -23,10 +23,30 @@ class PaymentWebhookService
 
         $event = $this->gateway->verifyNotification($payload, $signature);
         $provider = $this->gateway->providerName();
+        $attempt = $event->attemptId === null
+            ? null
+            : PaymentAttempt::query()->with('offer')->whereKey($event->attemptId)->first();
+        if ($attempt === null && $this->isFinancialEvent($event) && $event->paymentId !== null) {
+            $attempt = PaymentAttempt::query()
+                ->with('offer')
+                ->where('provider', $provider)
+                ->where('provider_payment_id', $event->paymentId)
+                ->first();
+        }
+        if ($attempt === null && $this->isFinancialEvent($event)) {
+            $chargeId = $event->payload['charge_id'] ?? null;
+            if (is_string($chargeId) && $chargeId !== '') {
+                $attempt = PaymentAttempt::query()
+                    ->with('offer')
+                    ->where('provider', $provider)
+                    ->where('provider_snapshot->stripe_charge_id', $chargeId)
+                    ->first();
+            }
+        }
         $normalized = [
             'status' => $event->status->value,
-            'offer_id' => $event->offerId,
-            'attempt_id' => $event->attemptId,
+            'offer_id' => $event->offerId ?? $attempt?->payment_offer_id,
+            'attempt_id' => $event->attemptId ?? $attempt?->id,
             'checkout_session_id' => $event->checkoutSessionId,
             'payment_id' => $event->paymentId,
             'amount_cents' => $event->amountCents,
@@ -37,9 +57,9 @@ class PaymentWebhookService
 
         try {
             DB::transaction(function () use ($provider, $event, $normalized): void {
-                $attempt = $event->attemptId === null
+                $attempt = ($normalized['attempt_id'] ?? null) === null
                     ? null
-                    : PaymentAttempt::query()->with('offer')->whereKey($event->attemptId)->lockForUpdate()->first();
+                    : PaymentAttempt::query()->with('offer')->whereKey($normalized['attempt_id'])->lockForUpdate()->first();
                 $reason = $this->validationError($event, $attempt);
 
                 PaymentEventInbox::query()->create([
@@ -108,6 +128,9 @@ class PaymentWebhookService
     public function validationError(NormalizedPaymentEvent $event, ?PaymentAttempt $attempt): ?string
     {
         $objectType = $event->payload['object_type'] ?? null;
+        if ($this->isFinancialEvent($event)) {
+            return $this->financialValidationError($event, $attempt, $objectType);
+        }
         $supported = match ($event->type) {
             'checkout.session.completed',
             'checkout.session.async_payment_succeeded',
@@ -223,6 +246,74 @@ class PaymentWebhookService
             || (($attempt->offer->state === PaymentOffer::STATE_PAID) !== ($attempt->state === PaymentAttempt::STATE_PAID))
         )) {
             return 'state_mismatch';
+        }
+
+        return null;
+    }
+
+    public function isFinancialEvent(NormalizedPaymentEvent $event): bool
+    {
+        return ($event->type === 'charge.refunded' && ($event->payload['object_type'] ?? null) === 'charge')
+            || (str_starts_with($event->type, 'refund.') && ($event->payload['object_type'] ?? null) === 'refund')
+            || (str_starts_with($event->type, 'charge.dispute.') && ($event->payload['object_type'] ?? null) === 'dispute');
+    }
+
+    private function financialValidationError(
+        NormalizedPaymentEvent $event,
+        ?PaymentAttempt $attempt,
+        mixed $objectType,
+    ): ?string {
+        $objectId = $event->payload['object_id'] ?? null;
+        $eventStatus = $event->payload['status'] ?? null;
+        $isChargeRefund = $event->type === 'charge.refunded';
+
+        if (
+            $attempt === null
+            || ($objectType !== 'charge' && $objectType !== 'refund' && $objectType !== 'dispute')
+            || ! is_string($objectId)
+            || $objectId === ''
+            || strlen($objectId) > 255
+            || ! is_string($eventStatus)
+            || $eventStatus === ''
+        ) {
+            return 'financial_event_mismatch';
+        }
+        if (
+            ($event->attemptId !== null && $event->attemptId !== $attempt->id)
+            || ($event->offerId !== null && $event->offerId !== $attempt->payment_offer_id)
+        ) {
+            return 'attempt_mismatch';
+        }
+        if ($attempt->provider !== $this->gateway->providerName()) {
+            return 'provider_mismatch';
+        }
+        if ($event->livemode !== $this->gateway->isLiveMode() || $event->livemode !== $attempt->livemode) {
+            return 'mode_mismatch';
+        }
+        if ($event->accountId !== $attempt->provider_account_id) {
+            return 'account_mismatch';
+        }
+        if (
+            $event->paymentId === null
+            || $event->paymentId === ''
+            || ($attempt->provider_payment_id !== null && $event->paymentId !== $attempt->provider_payment_id)
+        ) {
+            return 'payment_mismatch';
+        }
+        if (
+            $event->amountCents === null
+            || $event->amountCents <= 0
+            || ($isChargeRefund && $event->amountCents !== $attempt->amount_cents)
+            || (! $isChargeRefund && $event->amountCents > $attempt->amount_cents)
+        ) {
+            return 'amount_mismatch';
+        }
+        if (
+            $event->currency !== 'EUR'
+            || $event->currency !== strtoupper($attempt->currency)
+            || ($attempt->offer !== null && $event->currency !== strtoupper($attempt->offer->currency))
+        ) {
+            return 'currency_mismatch';
         }
 
         return null;

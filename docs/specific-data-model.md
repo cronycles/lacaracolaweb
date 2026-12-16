@@ -355,7 +355,7 @@ One offer per approved-request or direct-booking flow. Stores the flow/state, ha
 
 #### `payment_attempts`
 
-Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. `provider_snapshot.checkout_creation_started` is a durable one-time creation claim; an ambiguous creation is not automatically repeated. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
+Each checkout attempt belongs to an offer and records provider identity, provider session/payment IDs, account and test/live mode, idempotency key, amount/currency, payment state, processing/paid/expiry timestamps, and nullable fee/net values. `provider_snapshot.checkout_creation_started` is a durable one-time creation claim; `stripe_charge_id`, `financial_checked_at`, and `financial_sync_attempted_at` track the verified financial refresh without treating missing fee/net values as zero. An ambiguous checkout creation is not automatically repeated. Provider IDs are unique per provider; attempt history cannot be deleted while financial records reference it.
 
 #### Payment state and release paths
 
@@ -385,7 +385,7 @@ Scheduled reconciliation processes verified inbox events and provider state and 
 
 #### `payment_event_inbox`
 
-Durable provider notification inbox, unique by `(provider, provider_event_id)`. Stores event type, account/mode, normalized status, offer/attempt and provider IDs, amount/currency, allowlisted object details, processing state/attempt count, receive/provider timestamps, and processing error. `provider_created_at` is serialized and read in UTC; the normalized payload also retains its Unix timestamp. It does not store raw webhook bodies or customer details. Signature-verified events are `received` when identity, account/mode, amounts and provider IDs match and successful payments are in eligible states; mismatches, late successes, unsupported events, and events arriving before their provider ID is recorded are `review` with a reason. Duplicate IDs do not overwrite the original record. Scheduled reconciliation revalidates eligible events against Stripe, marks resolved events `processed`, and retains mismatches or payment conflicts in `review`; neither initial state alone confirms a payment.
+Durable provider notification inbox, unique by `(provider, provider_event_id)`. Stores event type, account/mode, normalized status, offer/attempt and provider IDs, amount/currency, allowlisted object details, processing state/attempt count, receive/provider timestamps, and processing error. `provider_created_at` is serialized and read in UTC; the normalized payload also retains its Unix timestamp. It does not store raw webhook bodies or customer details. Signature-verified payment events require the exact gross amount and eligible success states; refund/dispute events allow a positive amount no greater than gross and are revalidated from Stripe's current financial objects. Mismatches, late successes, unsupported events, and events arriving before their provider ID is recorded are `review` with a reason. Duplicate IDs do not overwrite the original record. Scheduled reconciliation revalidates eligible events against Stripe, marks resolved events `processed`, and retains mismatches or payment conflicts in `review`; neither initial state alone confirms a payment.
 
 #### `payment_notification_outbox`
 
@@ -393,7 +393,7 @@ Retryable email/Telegram notifications with a unique idempotency key, channel/ty
 
 #### `payment_refunds` and `payment_disputes`
 
-Provider refund/dispute history belongs to a payment attempt and is deduplicated by provider object ID. Amount, currency, status, timestamps, and provider snapshot remain separate from the booking's gross receipt.
+Provider refund/dispute history belongs to a payment attempt and is deduplicated by provider object ID. Amount, currency, status, timestamps, and provider snapshot remain separate from the booking's gross receipt. Stripe events trigger authoritative server-side refreshes; known fees appear as separate accounting expenses, and successful refunds create dated negative income adjustments in accounting and (when the booking income tax flag is set) the tax declaration. Disputes are displayed for review and are not automatically classified as refunds or expenses.
 
 #### `payment_conflicts`
 

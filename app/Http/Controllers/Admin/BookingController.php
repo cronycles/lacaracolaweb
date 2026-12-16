@@ -120,6 +120,9 @@ class BookingController extends Controller
     public function show(Booking $prenotazioni): View
     {
         $prenotazioni->load('person', 'additionalGuests', 'bookingRequest', 'guestReports', 'review');
+        if (auth()->user()->hasPermission('view_accounting')) {
+            $prenotazioni->load('paymentOffers.attempts.refunds', 'paymentOffers.attempts.disputes');
+        }
 
         if (! $prenotazioni->review_token) {
             $prenotazioni->generateReviewToken();

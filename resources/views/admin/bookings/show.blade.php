@@ -365,6 +365,92 @@
                             @endif
                         </td>
                     </tr>
+                    @foreach ($booking->paymentOffers as $paymentOffer)
+                        @foreach ($paymentOffer->attempts->where('provider', 'stripe') as $paymentAttempt)
+                            @php
+                                $financialChecked = is_string($paymentAttempt->provider_snapshot['financial_checked_at'] ?? null);
+                                $refundedCents = $paymentAttempt->refunds->where('state', 'succeeded')->sum('amount_cents');
+                            @endphp
+                            <tr>
+                                <th>{{ $paymentAttempt->paid_at ? 'Incasso lordo Stripe' : 'Pagamento Stripe' }}</th>
+                                <td>
+                                    € {{ number_format($paymentAttempt->amount_cents / 100, 2, ',', '.') }}
+                                    @if ($paymentAttempt->paid_at)
+                                        <span style="font-size:.8rem;color:#6b7f89;margin-left:.35rem">
+                                            Incassato il {{ $paymentAttempt->paid_at->timezone(config('app.timezone'))->format('d/m/Y') }}
+                                        </span>
+                                    @else
+                                        <span style="font-size:.8rem;color:#6b7f89;margin-left:.35rem">
+                                            {{ $paymentAttempt->state }}
+                                        </span>
+                                    @endif
+                                </td>
+                            </tr>
+                            <tr>
+                                <th>Commissione Stripe</th>
+                                <td>
+                                    @if ($paymentAttempt->fee_cents !== null)
+                                        € {{ number_format($paymentAttempt->fee_cents / 100, 2, ',', '.') }}
+                                    @else
+                                        <span style="color:#6b7f89">
+                                            {{ $financialChecked ? 'In attesa dei dati commissione Stripe' : 'In attesa di sincronizzazione Stripe' }}
+                                        </span>
+                                    @endif
+                                </td>
+                            </tr>
+                            <tr>
+                                <th>Netto Stripe</th>
+                                <td>
+                                    @if ($paymentAttempt->net_cents !== null)
+                                        € {{ number_format($paymentAttempt->net_cents / 100, 2, ',', '.') }}
+                                    @else
+                                        <span style="color:#6b7f89">
+                                            {{ $financialChecked ? 'In attesa dei dati di liquidazione Stripe' : 'In attesa di sincronizzazione Stripe' }}
+                                        </span>
+                                    @endif
+                                </td>
+                            </tr>
+                            <tr>
+                                <th>Rimborsi Stripe</th>
+                                <td>
+                                    @if ($financialChecked)
+                                        € {{ number_format($refundedCents / 100, 2, ',', '.') }}
+                                        @foreach ($paymentAttempt->refunds as $paymentRefund)
+                                            <div style="font-size:.8rem;color:#6b7f89">
+                                                {{ ucfirst($paymentRefund->state) }}:
+                                                € {{ number_format($paymentRefund->amount_cents / 100, 2, ',', '.') }}
+                                                @if ($paymentRefund->refunded_at)
+                                                    — {{ $paymentRefund->refunded_at->format('d/m/Y') }}
+                                                @endif
+                                            </div>
+                                        @endforeach
+                                    @else
+                                        <span style="color:#6b7f89">In attesa di sincronizzazione Stripe</span>
+                                    @endif
+                                </td>
+                            </tr>
+                            <tr>
+                                <th>Dispute Stripe</th>
+                                <td>
+                                    @if (! $financialChecked)
+                                        <span style="color:#6b7f89">In attesa di sincronizzazione Stripe</span>
+                                    @elseif ($paymentAttempt->disputes->isEmpty())
+                                        Nessuna
+                                    @else
+                                        @foreach ($paymentAttempt->disputes as $paymentDispute)
+                                            <div>
+                                                {{ ucfirst(str_replace('_', ' ', $paymentDispute->state)) }}:
+                                                € {{ number_format($paymentDispute->amount_cents / 100, 2, ',', '.') }}
+                                                @if ($paymentDispute->opened_at)
+                                                    — {{ $paymentDispute->opened_at->format('d/m/Y') }}
+                                                @endif
+                                            </div>
+                                        @endforeach
+                                    @endif
+                                </td>
+                            </tr>
+                        @endforeach
+                    @endforeach
                     @endif
                     <tr>
                         <th style="width:160px">Pulizie</th>

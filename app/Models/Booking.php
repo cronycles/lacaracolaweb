@@ -158,6 +158,11 @@ class Booking extends Model
         return $this->hasOne(AvailabilityBlock::class);
     }
 
+    public function paymentOffers(): HasMany
+    {
+        return $this->hasMany(PaymentOffer::class);
+    }
+
     public function attachments(): MorphMany
     {
         return $this->morphMany(FinancialAttachment::class, 'attachable');

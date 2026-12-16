@@ -9,6 +9,7 @@ use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use DateTimeImmutable;
 use Stripe\Checkout\Session as StripeCheckoutSession;
+use Stripe\Collection as StripeCollection;
 use Stripe\Event;
 use Stripe\Exception\ApiConnectionException;
 use Stripe\Exception\ApiErrorException;
@@ -226,6 +227,219 @@ class StripePaymentGateway implements PaymentGatewayInterface
         } catch (ApiErrorException $exception) {
             throw new PaymentGatewayException('Stripe payment reconciliation failed.', true, 'api_error', $exception);
         }
+    }
+
+    public function inspectFinancials(PaymentAttempt $attempt, ?string $paymentId = null): GatewayFinancialSnapshot
+    {
+        $paymentId ??= $attempt->provider_payment_id;
+        if (
+            $attempt->provider !== 'stripe'
+            || $attempt->provider_account_id !== null
+            || $paymentId === null
+            || $paymentId === ''
+            || ! in_array(config('services.stripe.mode'), ['test', 'live'], true)
+        ) {
+            throw new PaymentGatewayException('The Stripe payment is unavailable for financial reconciliation.', false, 'missing_payment');
+        }
+
+        try {
+            $intent = $this->stripe()->paymentIntents->retrieve($paymentId, [
+                'expand' => ['latest_charge.balance_transaction'],
+            ]);
+            $metadata = $intent->metadata ?? null;
+            if (
+                ! is_string($intent->id ?? null)
+                || $intent->id !== $paymentId
+                || ! $metadata instanceof StripeObject
+                || $this->nullablePositiveInt($metadata->payment_offer_id ?? null) !== $attempt->payment_offer_id
+                || $this->nullablePositiveInt($metadata->payment_attempt_id ?? null) !== $attempt->id
+                || ($intent->status ?? null) !== 'succeeded'
+                || ($intent->livemode ?? null) !== $attempt->livemode
+                || ($intent->livemode ?? null) !== $this->isLiveMode()
+                || ($intent->amount ?? null) !== $attempt->amount_cents
+                || ($intent->amount_received ?? null) !== $attempt->amount_cents
+                || ! is_string($intent->currency ?? null)
+                || strtoupper($intent->currency) !== 'EUR'
+                || strtoupper($intent->currency) !== strtoupper($attempt->currency)
+            ) {
+                throw new PaymentGatewayException('Stripe payment details do not match the payment attempt.', false, 'identity_mismatch');
+            }
+
+            $charge = $intent->latest_charge ?? null;
+            if (is_string($charge) && $charge !== '') {
+                $charge = $this->stripe()->charges->retrieve($charge, [
+                    'expand' => ['balance_transaction'],
+                ]);
+            }
+            if (! $charge instanceof StripeObject) {
+                throw new PaymentGatewayException('The Stripe charge is not available yet.', true, 'charge_pending');
+            }
+            $chargePaymentId = $charge->payment_intent ?? null;
+            $chargePaymentId = $chargePaymentId instanceof StripeObject
+                ? ($chargePaymentId->id ?? null)
+                : $chargePaymentId;
+            if (
+                ! is_string($charge->id ?? null)
+                || $charge->id === ''
+                || $chargePaymentId !== $paymentId
+                || ($charge->paid ?? null) !== true
+                || ($charge->captured ?? null) !== true
+                || ($charge->livemode ?? null) !== $attempt->livemode
+                || ($charge->amount ?? null) !== $attempt->amount_cents
+                || ! is_string($charge->currency ?? null)
+                || strtoupper($charge->currency) !== strtoupper($attempt->currency)
+                || ! is_int($charge->created ?? null)
+                || $charge->created <= 0
+            ) {
+                throw new PaymentGatewayException('Stripe charge details do not match the payment attempt.', false, 'identity_mismatch');
+            }
+
+            $feeCents = null;
+            $netCents = null;
+            $balanceTransaction = $charge->balance_transaction ?? null;
+            if (is_string($balanceTransaction) && $balanceTransaction !== '') {
+                $balanceTransaction = $this->stripe()->balanceTransactions->retrieve($balanceTransaction);
+            }
+            if ($balanceTransaction instanceof StripeObject) {
+                if (
+                    ($balanceTransaction->amount ?? null) !== $attempt->amount_cents
+                    || ! is_string($balanceTransaction->currency ?? null)
+                    || strtoupper($balanceTransaction->currency) !== strtoupper($attempt->currency)
+                ) {
+                    throw new PaymentGatewayException('Stripe settlement details do not match the payment attempt.', false, 'settlement_mismatch');
+                }
+                $feeCents = is_int($balanceTransaction->fee ?? null) ? $balanceTransaction->fee : null;
+                $netCents = is_int($balanceTransaction->net ?? null) ? $balanceTransaction->net : null;
+                if (
+                    ($feeCents !== null && ($feeCents < 0 || $feeCents > $attempt->amount_cents))
+                    || ($netCents !== null && ($netCents < 0 || $netCents > $attempt->amount_cents))
+                    || ($feeCents !== null && $netCents !== null
+                        && $feeCents + $netCents !== $attempt->amount_cents)
+                ) {
+                    throw new PaymentGatewayException('Stripe settlement totals are inconsistent.', false, 'settlement_mismatch');
+                }
+            }
+
+            $refunds = [];
+            foreach ($this->allFinancialObjects(
+                fn (array $params): StripeCollection => $this->stripe()->refunds->all(['charge' => $charge->id] + $params),
+                'refund',
+            ) as $refund) {
+                $refundCharge = $refund->charge ?? null;
+                $refundCharge = $refundCharge instanceof StripeObject ? ($refundCharge->id ?? null) : $refundCharge;
+                if (
+                    ! is_string($refund->id ?? null)
+                    || $refund->id === ''
+                    || $refundCharge !== $charge->id
+                    || ! is_int($refund->amount ?? null)
+                    || $refund->amount <= 0
+                    || $refund->amount > $attempt->amount_cents
+                    || ! is_string($refund->currency ?? null)
+                    || strtoupper($refund->currency) !== strtoupper($attempt->currency)
+                    || ! is_string($refund->status ?? null)
+                    || $refund->status === ''
+                    || strlen($refund->status) > 32
+                    || ! is_int($refund->created ?? null)
+                    || $refund->created <= 0
+                ) {
+                    throw new PaymentGatewayException('Stripe refund details are incomplete or inconsistent.', true, 'refund_mismatch');
+                }
+                $refunds[] = [
+                    'id' => $refund->id,
+                    'status' => $refund->status,
+                    'amount_cents' => $refund->amount,
+                    'currency' => strtoupper($refund->currency),
+                    'reason' => is_string($refund->reason ?? null) ? substr($refund->reason, 0, 100) : null,
+                    'occurred_at' => $refund->created,
+                ];
+            }
+
+            $disputes = [];
+            foreach ($this->allFinancialObjects(
+                fn (array $params): StripeCollection => $this->stripe()->disputes->all(['charge' => $charge->id] + $params),
+                'dispute',
+            ) as $dispute) {
+                $disputeCharge = $dispute->charge ?? null;
+                $disputeCharge = $disputeCharge instanceof StripeObject ? ($disputeCharge->id ?? null) : $disputeCharge;
+                if (
+                    ! is_string($dispute->id ?? null)
+                    || $dispute->id === ''
+                    || $disputeCharge !== $charge->id
+                    || ! is_int($dispute->amount ?? null)
+                    || $dispute->amount <= 0
+                    || $dispute->amount > $attempt->amount_cents
+                    || ! is_string($dispute->currency ?? null)
+                    || strtoupper($dispute->currency) !== strtoupper($attempt->currency)
+                    || ! is_string($dispute->status ?? null)
+                    || $dispute->status === ''
+                    || strlen($dispute->status) > 32
+                    || ! is_int($dispute->created ?? null)
+                    || $dispute->created <= 0
+                ) {
+                    throw new PaymentGatewayException('Stripe dispute details are incomplete or inconsistent.', true, 'dispute_mismatch');
+                }
+                $disputes[] = [
+                    'id' => $dispute->id,
+                    'status' => $dispute->status,
+                    'amount_cents' => $dispute->amount,
+                    'currency' => strtoupper($dispute->currency),
+                    'reason' => is_string($dispute->reason ?? null) ? substr($dispute->reason, 0, 100) : null,
+                    'opened_at' => $dispute->created,
+                    'closed_at' => null,
+                ];
+            }
+
+            return new GatewayFinancialSnapshot(
+                'stripe',
+                null,
+                $attempt->livemode,
+                $attempt->id,
+                $paymentId,
+                $charge->id,
+                $attempt->amount_cents,
+                strtoupper($attempt->currency),
+                new DateTimeImmutable('@'.$charge->created),
+                $feeCents,
+                $netCents,
+                $refunds,
+                $disputes,
+            );
+        } catch (ApiConnectionException $exception) {
+            throw new PaymentGatewayException('Stripe financial reconciliation is unavailable.', true, 'connection_error', $exception);
+        } catch (ApiErrorException $exception) {
+            throw new PaymentGatewayException('Stripe financial reconciliation failed.', true, 'api_error', $exception);
+        }
+    }
+
+    /**
+     * @param  callable(array<string, mixed>): StripeCollection  $retrieve
+     * @return list<StripeObject>
+     */
+    private function allFinancialObjects(callable $retrieve, string $kind): array
+    {
+        $params = ['limit' => 100];
+        $objects = [];
+
+        for ($page = 0; $page < 20; $page++) {
+            $collection = $retrieve($params);
+            foreach ($collection->data as $object) {
+                if (! $object instanceof StripeObject) {
+                    throw new PaymentGatewayException("Stripe {$kind} history is incomplete.", true, 'history_incomplete');
+                }
+                $objects[] = $object;
+            }
+            if (! $collection->has_more) {
+                return $objects;
+            }
+
+            $last = end($collection->data);
+            if (! $last instanceof StripeObject || ! is_string($last->id ?? null) || $last->id === '') {
+                throw new PaymentGatewayException("Stripe {$kind} history is incomplete.", true, 'history_incomplete');
+            }
+            $params['starting_after'] = $last->id;
+        }
+
+        throw new PaymentGatewayException("Stripe {$kind} history is incomplete.", true, 'history_incomplete');
     }
 
     private function findCheckoutSession(PaymentAttempt $attempt): string
@@ -537,6 +751,10 @@ class StripePaymentGateway implements PaymentGatewayInterface
                 'status' => is_string($object->status ?? null) ? $object->status : null,
                 'payment_status' => is_string($object->payment_status ?? null) ? $object->payment_status : null,
                 'amount_received' => is_int($object->amount_received ?? null) ? $object->amount_received : null,
+                'amount_refunded' => is_int($object->amount_refunded ?? null) ? $object->amount_refunded : null,
+                'charge_id' => is_string($object->charge ?? null)
+                    ? $object->charge
+                    : ($objectType === 'charge' && is_string($object->id ?? null) ? $object->id : null),
                 'metadata' => array_intersect_key($metadata, array_flip(['payment_offer_id', 'payment_attempt_id'])),
             ],
         );

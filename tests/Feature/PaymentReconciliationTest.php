@@ -9,10 +9,13 @@ use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
+use App\Models\PaymentRefund;
 use App\Models\Person;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\Payments\GatewayFinancialSnapshot;
 use App\Services\Payments\GatewayPaymentSnapshot;
+use App\Services\Payments\PaymentFinancialSyncService;
 use App\Services\Payments\PaymentGatewayException;
 use App\Services\Payments\PaymentOfferService;
 use App\Services\Payments\PaymentStatus;
@@ -81,6 +84,117 @@ class PaymentReconciliationTest extends TestCase
             'reason' => 'booked',
             'booking_id' => $offer->fresh()->booking_id,
         ]);
+    }
+
+    public function test_refund_event_reconciles_verified_fees_refunds_and_disputes_idempotently(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $paidAt = now()->subDays(3);
+        $offer->booking->update([
+            'income_includes_parking' => false,
+            'parking_paid' => false,
+            'cleaning_paid' => false,
+            'linen_paid' => false,
+        ]);
+        $this->gateway->financialSnapshots[$attempt->id] = new GatewayFinancialSnapshot(
+            'stripe',
+            null,
+            false,
+            $attempt->id,
+            'pi_'.$attempt->id,
+            'ch_'.$attempt->id,
+            $attempt->amount_cents,
+            'EUR',
+            now()->subDays(3)->toDateTimeImmutable(),
+            1200,
+            63825,
+            [
+                [
+                    'id' => 're_partial_'.$attempt->id,
+                    'status' => 'succeeded',
+                    'amount_cents' => 12000,
+                    'currency' => 'EUR',
+                    'reason' => 'requested_by_customer',
+                    'occurred_at' => now()->subDay()->timestamp,
+                ],
+                [
+                    'id' => 're_remaining_'.$attempt->id,
+                    'status' => 'succeeded',
+                    'amount_cents' => 53025,
+                    'currency' => 'EUR',
+                    'reason' => 'requested_by_customer',
+                    'occurred_at' => now()->subDay()->timestamp,
+                ],
+            ],
+            [[
+                'id' => 'dp_open_'.$attempt->id,
+                'status' => 'needs_response',
+                'amount_cents' => 20000,
+                'currency' => 'EUR',
+                'reason' => 'fraudulent',
+                'opened_at' => now()->subDay()->timestamp,
+                'closed_at' => null,
+            ]],
+        );
+        $event = $this->refundEvent($attempt, 'evt_refund_update');
+        $this->sendEvent($event);
+        $this->sendEvent($event);
+
+        $this->artisan('payments:reconcile')->assertSuccessful();
+
+        $this->assertSame(1200, $attempt->fresh()->fee_cents);
+        $this->assertSame(63825, $attempt->fresh()->net_cents);
+        $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
+        $this->assertSame(PaymentOffer::STATE_PAID, $offer->fresh()->state);
+        $this->assertTrue($offer->booking->fresh()->income_paid);
+        $this->assertSame('ch_'.$attempt->id, $attempt->fresh()->provider_snapshot['stripe_charge_id']);
+        $this->assertDatabaseCount('payment_refunds', 2);
+        $this->assertDatabaseHas('payment_refunds', [
+            'provider_refund_id' => 're_partial_'.$attempt->id,
+            'state' => 'succeeded',
+            'amount_cents' => 12000,
+        ]);
+        $this->assertSame(65025, (int) PaymentRefund::query()->sum('amount_cents'));
+        $this->assertDatabaseHas('payment_disputes', [
+            'provider_dispute_id' => 'dp_open_'.$attempt->id,
+            'state' => 'needs_response',
+            'amount_cents' => 20000,
+        ]);
+        $this->assertDatabaseHas('payment_event_inbox', [
+            'provider_event_id' => 'evt_refund_update',
+            'state' => 'processed',
+        ]);
+        $this->assertFalse($offer->booking->fresh()->parking_paid);
+        $this->assertFalse($offer->booking->fresh()->cleaning_paid);
+        $this->assertFalse($offer->booking->fresh()->linen_paid);
+    }
+
+    public function test_unavailable_fee_and_net_are_kept_pending_not_recorded_as_zero(): void
+    {
+        [$offer, $attempt] = $this->approvedOffer();
+        $paidAt = now()->subMinute();
+        $attempt->update(['state' => PaymentAttempt::STATE_PAID, 'paid_at' => $paidAt]);
+        $offer->update(['state' => PaymentOffer::STATE_PAID]);
+        $offer->booking->update(['income_paid' => true, 'income_paid_at' => $paidAt->toDateString()]);
+
+        $this->artisan('payments:reconcile')->assertSuccessful();
+
+        $this->assertNull($attempt->fresh()->fee_cents);
+        $this->assertNull($attempt->fresh()->net_cents);
+        $this->assertTrue($attempt->fresh()->provider_snapshot['fee_pending']);
+        $this->assertTrue($attempt->fresh()->provider_snapshot['net_pending']);
+        $this->assertNotNull($attempt->fresh()->provider_snapshot['financial_checked_at']);
+        $this->seed([PermissionSeeder::class, RoleSeeder::class]);
+        $admin = User::factory()->create(['role_id' => Role::query()->where('name', 'super_admin')->value('id')]);
+        $this->actingAs($admin)
+            ->get(route('admin.bookings.show', $offer->booking))
+            ->assertOk()
+            ->assertSee('In attesa dei dati commissione Stripe')
+            ->assertSee('In attesa dei dati di liquidazione Stripe');
+        $attempt->update(['fee_cents' => 1200, 'net_cents' => 63825]);
+        app(PaymentFinancialSyncService::class)->synchronize($attempt->id);
+        $this->assertSame(1200, $attempt->fresh()->fee_cents);
+        $this->assertSame(63825, $attempt->fresh()->net_cents);
     }
 
     public function test_unavailable_provider_keeps_expired_hold_and_retry_releases_only_after_definitive_expiry(): void
@@ -308,6 +422,29 @@ class PaymentReconciliationTest extends TestCase
                 'id' => 'cs_'.$attempt->id, 'object' => 'checkout.session', 'status' => 'complete', 'payment_status' => 'paid',
                 'amount_total' => 65025, 'currency' => 'eur', 'payment_intent' => 'pi_'.$attempt->id,
                 'metadata' => ['payment_offer_id' => (string) $attempt->payment_offer_id, 'payment_attempt_id' => (string) $attempt->id],
+            ]],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function refundEvent(PaymentAttempt $attempt, string $id): array
+    {
+        return [
+            'id' => $id,
+            'object' => 'event',
+            'created' => time(),
+            'livemode' => false,
+            'type' => 'refund.updated',
+            'data' => ['object' => [
+                'id' => 're_partial_'.$attempt->id,
+                'object' => 'refund',
+                'status' => 'succeeded',
+                'amount' => 12000,
+                'currency' => 'eur',
+                'payment_intent' => 'pi_'.$attempt->id,
+                'charge' => 'ch_'.$attempt->id,
+                'created' => time() - 60,
+                'metadata' => [],
             ]],
         ];
     }

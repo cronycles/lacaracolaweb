@@ -8,6 +8,7 @@ use App\Contracts\Payments\PaymentGatewayInterface;
 use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Services\Payments\GatewayCheckoutSession;
+use App\Services\Payments\GatewayFinancialSnapshot;
 use App\Services\Payments\GatewayPaymentSnapshot;
 use App\Services\Payments\NormalizedPaymentEvent;
 use App\Services\Payments\PaymentGatewayException;
@@ -46,6 +47,11 @@ class FakePaymentGateway implements PaymentGatewayInterface
     public array $snapshots = [];
 
     public ?PaymentGatewayException $nextInspectException = null;
+
+    /** @var array<int, GatewayFinancialSnapshot> */
+    public array $financialSnapshots = [];
+
+    public ?PaymentGatewayException $nextFinancialInspectException = null;
 
     public function providerName(): string
     {
@@ -129,6 +135,32 @@ class FakePaymentGateway implements PaymentGatewayInterface
 
         return $this->snapshots[$attempt->id]
             ?? throw new PaymentGatewayException('Fake payment not found.', true, 'missing_session');
+    }
+
+    public function inspectFinancials(PaymentAttempt $attempt, ?string $paymentId = null): GatewayFinancialSnapshot
+    {
+        if ($this->nextFinancialInspectException !== null) {
+            $exception = $this->nextFinancialInspectException;
+            $this->nextFinancialInspectException = null;
+
+            throw $exception;
+        }
+
+        return $this->financialSnapshots[$attempt->id] ?? new GatewayFinancialSnapshot(
+            $attempt->provider,
+            $attempt->provider_account_id,
+            $attempt->livemode,
+            $attempt->id,
+            $paymentId ?? $attempt->provider_payment_id ?? 'pi_fake_'.$attempt->id,
+            'ch_fake_'.$attempt->id,
+            $attempt->amount_cents,
+            $attempt->currency,
+            now()->subMinute()->toDateTimeImmutable(),
+            null,
+            null,
+            [],
+            [],
+        );
     }
 
     public function verifyNotification(string $payload, string $signature): NormalizedPaymentEvent

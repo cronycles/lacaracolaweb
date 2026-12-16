@@ -174,6 +174,89 @@ class StripePaymentGatewayTest extends TestCase
         $this->assertSame(['payment_intent.latest_charge'], $this->http->requests[0]['params']['expand']);
     }
 
+    public function test_financial_snapshot_verifies_fee_refund_and_dispute_history(): void
+    {
+        $attempt = $this->attempt($this->offer());
+        $attempt->provider_payment_id = 'pi_test_embedded';
+        $metadata = ['payment_offer_id' => '12', 'payment_attempt_id' => '34'];
+        $this->http->responses = [
+            [
+                'id' => 'pi_test_embedded',
+                'object' => 'payment_intent',
+                'status' => 'succeeded',
+                'livemode' => false,
+                'amount' => 40250,
+                'amount_received' => 40250,
+                'currency' => 'eur',
+                'metadata' => $metadata,
+                'latest_charge' => [
+                    'id' => 'ch_test_embedded',
+                    'object' => 'charge',
+                    'payment_intent' => 'pi_test_embedded',
+                    'paid' => true,
+                    'captured' => true,
+                    'livemode' => false,
+                    'amount' => 40250,
+                    'currency' => 'eur',
+                    'created' => 1700000000,
+                    'balance_transaction' => [
+                        'id' => 'txn_test_embedded',
+                        'object' => 'balance_transaction',
+                        'amount' => 40250,
+                        'fee' => 1200,
+                        'net' => 39050,
+                        'currency' => 'eur',
+                    ],
+                ],
+            ],
+            [
+                'object' => 'list',
+                'data' => [[
+                    'id' => 're_test_embedded',
+                    'object' => 'refund',
+                    'charge' => 'ch_test_embedded',
+                    'status' => 'succeeded',
+                    'amount' => 5000,
+                    'currency' => 'eur',
+                    'reason' => 'requested_by_customer',
+                    'created' => 1700000100,
+                ]],
+                'has_more' => false,
+                'url' => '/v1/refunds',
+            ],
+            [
+                'object' => 'list',
+                'data' => [[
+                    'id' => 'dp_test_embedded',
+                    'object' => 'dispute',
+                    'charge' => 'ch_test_embedded',
+                    'status' => 'needs_response',
+                    'amount' => 40250,
+                    'currency' => 'eur',
+                    'reason' => 'fraudulent',
+                    'created' => 1700000200,
+                ]],
+                'has_more' => false,
+                'url' => '/v1/disputes',
+            ],
+        ];
+        $gateway = new StripePaymentGateway(new StripeClient(['api_key' => 'sk_test_local', 'max_network_retries' => 0]));
+
+        $snapshot = $gateway->inspectFinancials($attempt);
+
+        $this->assertSame('ch_test_embedded', $snapshot->chargeId);
+        $this->assertSame(40250, $snapshot->grossAmountCents);
+        $this->assertSame(1200, $snapshot->feeCents);
+        $this->assertSame(39050, $snapshot->netCents);
+        $this->assertSame(1700000000, $snapshot->paidAt->getTimestamp());
+        $this->assertSame('re_test_embedded', $snapshot->refunds[0]['id']);
+        $this->assertSame(5000, $snapshot->refunds[0]['amount_cents']);
+        $this->assertSame('dp_test_embedded', $snapshot->disputes[0]['id']);
+        $this->assertCount(3, $this->http->requests);
+        $this->assertStringEndsWith('/v1/payment_intents/pi_test_embedded', $this->http->requests[0]['url']);
+        $this->assertSame(['latest_charge.balance_transaction'], $this->http->requests[0]['params']['expand']);
+    }
+
     public function test_expired_session_with_processing_intent_does_not_confirm_safe_expiry(): void
     {
         $attempt = $this->attempt($this->offer());

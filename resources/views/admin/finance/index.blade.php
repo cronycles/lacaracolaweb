@@ -95,7 +95,9 @@
                             <tr>
                                 <td style="white-space:nowrap">{{ $movement['date']->format('d/m/Y') }}</td>
                                 <td>
-                                    @if ($movement['type'] === 'income')
+                                    @if ($movement['amount'] < 0)
+                                        <span class="badge" style="background:#ffebee;color:#c62828">Rettifica</span>
+                                    @elseif ($movement['type'] === 'income')
                                         <span class="badge" style="background:#e8f5e9;color:#2e7d32">Ingresso</span>
                                     @else
                                         <span class="badge" style="background:#ffebee;color:#c62828">Uscita</span>
@@ -103,8 +105,8 @@
                                 </td>
                                 <td style="white-space:nowrap">{{ $movement['category_label'] }}</td>
                                 <td style="color:#6b7f89;font-size:.85rem">{{ $movement['description'] ?? '—' }}</td>
-                                <td style="text-align:right;font-weight:600;color:{{ $movement['type'] === 'income' ? '#2e7d32' : '#c62828' }}">
-                                    {{ $movement['type'] === 'income' ? '+' : '-' }}&nbsp;€&nbsp;{{ number_format($movement['amount'], 2, ',', '.') }}
+                                <td style="text-align:right;font-weight:600;color:{{ $movement['amount'] < 0 || $movement['type'] === 'expense' ? '#c62828' : '#2e7d32' }}">
+                                    {{ $movement['amount'] < 0 || $movement['type'] === 'expense' ? '-' : '+' }}&nbsp;€&nbsp;{{ number_format(abs($movement['amount']), 2, ',', '.') }}
                                 </td>
                                 <td style="text-align:right;font-weight:700;color:{{ $movement['running_balance'] >= 0 ? '#1976d2' : '#c62828' }}">
                                     € {{ number_format($movement['running_balance'], 2, ',', '.') }}
