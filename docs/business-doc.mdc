@@ -81,6 +81,13 @@ alwaysApply: true
   the owner cancels manually. Requests submitted before Stripe activation,
   manual bookings, imported bookings, and bookings already on the bank-transfer
   path keep the established bank-transfer email and host-keeper workflow.
+- At consent, new requests and direct-payment offers save the localized terms
+  text/version and non-secret policy values. Approved payment links inherit the
+  request snapshot, and a direct-checkout fallback retains its original offer
+  snapshot. The cancellation window shown to guests follows the configured
+  setting (14 days by default); changing it affects new consent only. The
+  updated legal copy is a draft and must receive owner/legal review before
+  production activation.
 
   The legacy bank-transfer email explicitly says the booking is awaiting payment and will be confirmed only after the transfer arrives. It retains the bank details, payment reference, transfer deadline, cancellation terms, and check-in link; it does not present an unpaid booking as confirmed.
 

@@ -38,7 +38,7 @@ class BookingConfirmedMail extends Mailable
         $this->mailLocale = $booking->locale ?: (string) config('routes.fallback', 'it');
         $this->locale($this->mailLocale);
         $this->paymentDeadline = now()->addHours((int) config('apartment.payment.deadline_hours', 48));
-        $this->freeCancellationDate = $booking->checkin->copy()->subDays((int) config('apartment.payment.free_cancellation_days', 14));
+        $this->freeCancellationDate = $booking->checkin->copy()->subDays($booking->freeCancellationDays());
         $this->cancellationStillFree = $this->freeCancellationDate->isFuture();
         $this->formattedHouseAmount = $booking->house_price === null
             ? null

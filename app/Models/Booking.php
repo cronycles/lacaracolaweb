@@ -163,6 +163,23 @@ class Booking extends Model
         return $this->hasMany(PaymentOffer::class);
     }
 
+    public function freeCancellationDays(): int
+    {
+        $requestPolicy = $this->bookingRequest?->policy_snapshot;
+        if (is_array($requestPolicy) && is_numeric($requestPolicy['free_cancellation_days'] ?? null)) {
+            return (int) $requestPolicy['free_cancellation_days'];
+        }
+
+        $offer = $this->paymentOffers()->where('state', PaymentOffer::STATE_PAID)->latest('id')->first()
+            ?? $this->paymentOffers()->latest('id')->first();
+        $offerPolicy = $offer?->policy_snapshot;
+        if (is_array($offerPolicy) && is_numeric($offerPolicy['free_cancellation_days'] ?? null)) {
+            return (int) $offerPolicy['free_cancellation_days'];
+        }
+
+        return (int) config('apartment.payment.free_cancellation_days', 14);
+    }
+
     public function attachments(): MorphMany
     {
         return $this->morphMany(FinancialAttachment::class, 'attachable');

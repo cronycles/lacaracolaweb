@@ -15,7 +15,10 @@
         <div class="rules-list__item">
             <div>
                 <p class="rules-list__item-title">{{ __($section['title_key']) }}</p>
-                <p class="rules-list__item-text">{!! nl2br(__($section['text_key'], ['rules_url' => route_locale('rules')])) !!}</p>
+                <p class="rules-list__item-text">{!! nl2br(__($section['text_key'], [
+                    'rules_url' => route_locale('rules'),
+                    'free_cancellation_days' => $freeCancellationDays,
+                ])) !!}</p>
             </div>
         </div>
         @endforeach

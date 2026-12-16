@@ -243,7 +243,8 @@ multiple included guests, the first is type `18` and the others are type `20`.
 ## Public availability form
 - The shared form uses `booking.request` in owner-approved request mode and
   `booking.direct` in direct Stripe mode. Direct mode keeps the same guest
-  fields and required legal-consent checkbox, changes the submit label and
+  fields and required legal-consent checkbox, uses a flow-specific consent
+  statement, changes the submit label and
   explanatory note, and redirects to the private localized checkout page after
   the server creates an offer.
 - Date picker minimum nights comes from `data-min-nights`.
@@ -269,6 +270,10 @@ multiple included guests, the first is type `18` and the others are type `20`.
   / `route_locale('terms')`. The submit button (`resources/ts/components/booking-form.ts`)
   stays `disabled` until the checkbox is checked; the server also validates
   `accepted_terms => ['required', 'accepted']` as a defense-in-depth measure.
+  Owner-approved requests and direct payment use separate localized statements
+  so their confirmation requirements are not conflated. The public Terms page
+  renders the current configured free-cancellation window; the accepted text
+  and policy snapshot are persisted server-side at consent.
 - The Terms page (`route_locale('terms')`) is also linked from the site-wide
   footer (`resources/views/components/footer.blade.php`, `app.nav_terms` key) —
   previously only reachable from the booking form checkbox. The "request

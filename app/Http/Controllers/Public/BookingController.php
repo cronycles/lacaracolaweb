@@ -12,6 +12,7 @@ use App\Models\BookingRequest;
 use App\Models\Setting;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
+use App\Services\BookingTermsSnapshotService;
 use App\Services\Payments\PaymentCheckoutUnavailable;
 use App\Services\Payments\PaymentOfferService;
 use App\Services\Payments\PaymentPolicySettings;
@@ -100,6 +101,7 @@ class BookingController extends Controller
         AvailabilityService $availabilityService,
         AvailabilityLockService $availabilityLockService,
         PaymentPolicySettings $paymentPolicySettings,
+        BookingTermsSnapshotService $bookingTermsSnapshotService,
     ): RedirectResponse|JsonResponse {
         // Honeypot: bots fill hidden fields that humans never see
         if ($request->filled('website')) {
@@ -179,6 +181,7 @@ class BookingController extends Controller
         // have it pre-filled into the booking's financial fields on acceptance.
         $parkingRequested = (bool) ($data['parking_requested'] ?? false);
         $quote = $pricingQuoteService->calculate($data['checkin'], $data['checkout'], $guests, $parkingRequested);
+        $locale = app()->getLocale();
 
         $bookingRequest = $availabilityLockService->synchronize(function () use (
             $data,
@@ -187,10 +190,20 @@ class BookingController extends Controller
             $parkingRequested,
             $quote,
             $paymentPolicySettings,
+            $bookingTermsSnapshotService,
+            $locale,
         ): ?BookingRequest {
             if (! $availabilityService->isAvailable($data['checkin'], $data['checkout'])) {
                 return null;
             }
+
+            $paymentPolicy = $paymentPolicySettings->current();
+            $policySnapshot = $paymentPolicy;
+            unset($policySnapshot['enabled']);
+            $termsSnapshot = $bookingTermsSnapshotService->create(
+                $locale,
+                $policySnapshot['free_cancellation_days'],
+            );
 
             $bookingRequest = BookingRequest::create([
                 'first_name' => $data['first_name'],
@@ -207,10 +220,12 @@ class BookingController extends Controller
                 'message' => $data['message'] ?? null,
                 'newsletter' => (bool) ($data['newsletter'] ?? false),
                 'terms_accepted_at' => now(),
-                'stripe_payment_eligible' => $paymentPolicySettings->current()['enabled'],
+                'terms_snapshot' => $termsSnapshot,
+                'policy_snapshot' => $policySnapshot,
+                'stripe_payment_eligible' => $paymentPolicy['enabled'],
                 'ip_address' => $request->ip(),
                 'user_agent' => substr((string) $request->userAgent(), 0, 255),
-                'locale' => app()->getLocale(),
+                'locale' => $locale,
                 'estimated_stay_amount' => $quote['available'] ? $quote['stay_cents'] / 100 : null,
                 'estimated_cleaning_amount' => $quote['available'] ? $quote['cleaning_cents'] / 100 : null,
                 'estimated_linen_amount' => $quote['available'] ? $quote['linen_cents'] / 100 : null,

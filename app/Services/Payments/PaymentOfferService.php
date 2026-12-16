@@ -17,6 +17,7 @@ use App\Models\User;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
 use App\Services\BookingCreationService;
+use App\Services\BookingTermsSnapshotService;
 use App\Services\PricingQuoteService;
 use Carbon\Carbon;
 use DateTimeImmutable;
@@ -41,6 +42,7 @@ class PaymentOfferService
     public function __construct(
         private readonly AvailabilityLockService $availabilityLockService,
         private readonly AvailabilityService $availabilityService,
+        private readonly BookingTermsSnapshotService $bookingTermsSnapshotService,
         private readonly BookingCreationService $bookingCreationService,
         private readonly PaymentPolicySettings $paymentPolicySettings,
         private readonly PricingQuoteService $pricingQuoteService,
@@ -197,7 +199,10 @@ class PaymentOfferService
                 'guest_snapshot' => $guestSnapshot,
                 'price_snapshot' => $priceSnapshot,
                 'policy_snapshot' => $policySnapshot,
-                'terms_snapshot' => $this->termsSnapshot($locale),
+                'terms_snapshot' => $this->bookingTermsSnapshotService->create(
+                    $locale,
+                    $policySnapshot['free_cancellation_days'],
+                ),
                 'consented_at' => now(),
                 'consent_ip_address' => $ipAddress,
                 'consent_user_agent' => $userAgent === null ? null : mb_substr($userAgent, 0, 500),
@@ -330,6 +335,8 @@ class PaymentOfferService
                 'message' => $guest['message'] ?? null,
                 'newsletter' => (bool) ($guest['newsletter'] ?? false),
                 'terms_accepted_at' => $offer->consented_at,
+                'terms_snapshot' => $offer->terms_snapshot,
+                'policy_snapshot' => $offer->policy_snapshot,
                 'stripe_payment_eligible' => $this->paymentPolicySettings->current()['enabled'],
                 'ip_address' => $offer->consent_ip_address,
                 'user_agent' => $offer->consent_user_agent,
@@ -472,10 +479,29 @@ class PaymentOfferService
                 }
             }
 
-            $policy = $this->paymentPolicySettings->snapshot();
             $locale = in_array($request->locale, (array) config('routes.locales', []), true)
                 ? $request->locale
                 : 'it';
+            $policy = $this->paymentPolicySettings->snapshot();
+            $termsSnapshot = $request->terms_snapshot;
+            $acceptedCancellationDays = is_array($request->policy_snapshot)
+                ? ($request->policy_snapshot['free_cancellation_days'] ?? null)
+                : null;
+            if (
+                is_array($termsSnapshot)
+                && is_string($termsSnapshot['version'] ?? null)
+                && is_array($termsSnapshot['sections'] ?? null)
+                && ($termsSnapshot['locale'] ?? null) === $locale
+                && is_numeric($acceptedCancellationDays)
+            ) {
+                $policy['free_cancellation_days'] = (int) $acceptedCancellationDays;
+            } else {
+                $termsSnapshot = $this->bookingTermsSnapshotService->create(
+                    $locale,
+                    $policy['free_cancellation_days'],
+                );
+            }
+
             $token = Str::random(64);
             $offer = PaymentOffer::create([
                 'booking_id' => $booking->id,
@@ -511,7 +537,7 @@ class PaymentOfferService
                     'reviewed_at' => now()->toIso8601String(),
                 ],
                 'policy_snapshot' => $policy,
-                'terms_snapshot' => $this->termsSnapshot($locale),
+                'terms_snapshot' => $termsSnapshot,
                 'consented_at' => $request->terms_accepted_at,
                 'consent_ip_address' => $request->ip_address,
                 'consent_user_agent' => $request->user_agent,
@@ -1555,41 +1581,6 @@ class PaymentOfferService
         ) {
             $offer->update(['state' => PaymentOffer::STATE_OPEN]);
         }
-    }
-
-    /**
-     * @return array{locale: string, version: string, sections: list<array{title: string, text: string}>}
-     */
-    private function termsSnapshot(string $locale): array
-    {
-        $previousLocale = app()->getLocale();
-        app()->setLocale($locale);
-
-        try {
-            $rulesUrl = route_locale('rules');
-            $sections = array_values(array_map(
-                fn (array $section): array => [
-                    'title' => (string) __($section['title_key']),
-                    'text' => (string) __($section['text_key'], ['rules_url' => $rulesUrl]),
-                ],
-                (array) config('apartment.terms', []),
-            ));
-        } finally {
-            app()->setLocale($previousLocale);
-        }
-
-        $canonicalSections = array_map(function (array $section): array {
-            ksort($section, SORT_STRING);
-
-            return $section;
-        }, $sections);
-        $content = json_encode($canonicalSections, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-
-        return [
-            'locale' => $locale,
-            'version' => hash('sha256', $content),
-            'sections' => $sections,
-        ];
     }
 
     private function centsToAmount(?int $cents): ?string

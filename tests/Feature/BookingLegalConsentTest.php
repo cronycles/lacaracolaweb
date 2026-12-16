@@ -9,6 +9,7 @@ use App\Mail\BookingRequestPendingMail;
 use App\Models\AvailabilityBlock;
 use App\Models\BookingRequest;
 use App\Models\PricingRule;
+use App\Models\Setting;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Mail;
 use Tests\TestCase;
@@ -68,6 +69,7 @@ class BookingLegalConsentTest extends TestCase
     public function test_request_with_accepted_terms_creates_booking_request_with_consent_proof(): void
     {
         Mail::fake();
+        Setting::set('stripe_free_cancellation_days', '23');
 
         $payload = $this->validPayload() + ['accepted_terms' => '1'];
 
@@ -83,6 +85,10 @@ class BookingLegalConsentTest extends TestCase
         $this->assertNotEmpty($bookingRequest->user_agent);
         $this->assertSame(1, $bookingRequest->babies);
         $this->assertSame(1, $bookingRequest->pets);
+        $this->assertSame('it', $bookingRequest->terms_snapshot['locale']);
+        $this->assertNotEmpty($bookingRequest->terms_snapshot['version']);
+        $this->assertStringContainsString('23 giorni', $bookingRequest->terms_snapshot['sections'][4]['text']);
+        $this->assertSame(23, $bookingRequest->policy_snapshot['free_cancellation_days']);
 
         $block = AvailabilityBlock::where('booking_request_id', $bookingRequest->id)->first();
 
@@ -165,8 +171,18 @@ class BookingLegalConsentTest extends TestCase
 
     public function test_terms_page_renders_for_every_locale(): void
     {
+        Setting::set('stripe_free_cancellation_days', '23');
+        $cancellationPhrases = [
+            'it' => '23 giorni',
+            'en' => '23 days',
+            'fr' => '23 jours',
+            'de' => '23 Tage',
+        ];
+
         foreach (['it', 'en', 'fr', 'de'] as $locale) {
-            $this->get(route("{$locale}.terms"))->assertStatus(200);
+            $this->get(route("{$locale}.terms"))
+                ->assertStatus(200)
+                ->assertSee($cancellationPhrases[$locale]);
         }
     }
 

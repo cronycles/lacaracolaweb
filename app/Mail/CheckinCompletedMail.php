@@ -45,7 +45,7 @@ class CheckinCompletedMail extends Mailable
             'openstreetmap' => 'https://www.openstreetmap.org/search?query='.$encodedAddress,
         ];
 
-        $this->freeCancellationDate = $booking->checkin->copy()->subDays((int) config('apartment.payment.free_cancellation_days', 14));
+        $this->freeCancellationDate = $booking->checkin->copy()->subDays($booking->freeCancellationDays());
 
         $this->hostKeepers = User::query()
             ->whereHas('role', fn ($query) => $query->where('name', 'host_keeper'))

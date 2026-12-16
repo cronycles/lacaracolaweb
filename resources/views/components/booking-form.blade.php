@@ -187,7 +187,10 @@
     <div class="booking-form__consent">
         <label class="booking-form__consent-label">
             <input type="checkbox" name="accepted_terms" value="1" required>
-            <span>{!! __('app.booking_terms_checkbox', ['rules_url' => route_locale('rules'), 'terms_url' => route_locale('terms')]) !!}</span>
+            <span>{!! __($isDirectPayment ? 'app.booking_direct_terms_checkbox' : 'app.booking_terms_checkbox', [
+                'rules_url' => route_locale('rules'),
+                'terms_url' => route_locale('terms'),
+            ]) !!}</span>
         </label>
         <span class="booking-form__field-error" data-error-for="accepted_terms" hidden aria-live="polite"></span>
     </div>

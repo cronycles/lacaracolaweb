@@ -72,6 +72,48 @@ class ApprovedRequestStripePaymentTest extends TestCase
         $this->assertTrue(BookingRequest::firstOrFail()->stripe_payment_eligible);
     }
 
+    public function test_approved_offer_inherits_consent_snapshots_after_cancellation_policy_changes(): void
+    {
+        Mail::fake();
+        Setting::set('stripe_free_cancellation_days', '23');
+
+        $this->postJson(route('en.booking.request'), [
+            'checkin' => now()->addDays(30)->toDateString(),
+            'checkout' => now()->addDays(34)->toDateString(),
+            'adults' => 2,
+            'children' => 0,
+            'babies' => 0,
+            'pets' => 0,
+            'first_name' => 'Mario',
+            'last_name' => 'Rossi',
+            'email' => 'mario@example.test',
+            'phone_prefix' => '+39',
+            'phone' => '3331234567',
+            'accepted_terms' => 1,
+        ])->assertOk()->assertJson(['success' => true]);
+
+        $request = BookingRequest::firstOrFail();
+        $acceptedTerms = $request->terms_snapshot;
+        $this->assertStringContainsString('23 days', $acceptedTerms['sections'][4]['text']);
+
+        Setting::set('stripe_free_cancellation_days', '5');
+
+        $this->actingAs($this->admin)
+            ->post(route('admin.booking-requests.confirm', $request))
+            ->assertRedirect();
+
+        $booking = Booking::where('booking_request_id', $request->id)->firstOrFail();
+        $booking->update(['income_amount' => '650.00']);
+        $created = app(PaymentOfferService::class)->createApprovedOffer($booking);
+
+        $this->assertSame($acceptedTerms, $created['offer']->terms_snapshot);
+        $this->assertSame(23, $created['offer']->policy_snapshot['free_cancellation_days']);
+        $this->assertSame(
+            $booking->checkin->copy()->subDays(23)->toDateString(),
+            (new BookingConfirmedMail($booking))->freeCancellationDate->toDateString(),
+        );
+    }
+
     public function test_admin_reviews_amount_and_sends_a_localized_stripe_offer(): void
     {
         Mail::fake();

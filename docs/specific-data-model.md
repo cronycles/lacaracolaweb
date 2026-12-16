@@ -193,6 +193,8 @@ Public "availability request" submissions (direct/private booking leads), kept a
 | `message`            | TEXT             | Free-text message from the requester (nullable)    |
 | `newsletter`         | BOOLEAN          | Newsletter opt-in (default: false)                 |
 | `terms_accepted_at`  | TIMESTAMP        | When the House Rules / Lease Agreement checkbox was accepted |
+| `terms_snapshot`     | JSON NULL        | Localized accepted section titles/text and content hash; nullable for legacy requests |
+| `policy_snapshot`    | JSON NULL        | Non-secret cancellation/payment policy accepted with the request; nullable for legacy requests |
 | `ip_address`         | VARCHAR(45)      | Requester IP address at submission time (nullable) |
 | `user_agent`         | VARCHAR(255)     | Requester user agent at submission time (nullable) |
 | `locale`             | VARCHAR(5)       | Locale captured at submission time (nullable, e.g. `it`/`en`/`fr`/`de`) |
@@ -204,6 +206,8 @@ Public "availability request" submissions (direct/private booking leads), kept a
 **Notes:**
 
 - `ip_address`/`user_agent` are stored solely as proof of legal consent for direct/private bookings; treat as personal data under GDPR (same handling as other guest data in this app).
+- New requests persist the localized terms (`locale`, version hash, and rendered sections) and the non-secret policy values effective at consent. Approved offers inherit these snapshots; direct-checkout fallback copies the original offer snapshots. Existing rows remain null because their historical rendered terms cannot be reconstructed reliably.
+- The cancellation-days value shown in the terms and saved in each snapshot comes from `PaymentPolicySettings`; later setting changes apply only to new consent and do not rewrite existing snapshots.
 - `stripe_payment_eligible` prevents later activation from changing the payment path of requests submitted before Stripe was enabled; it is set at request submission and copied into the approved-request offer flow only after owner approval.
 - Not soft-deleted; these are lightweight lead records, not reservations.
 - "Pending" (awaiting owner action) means `declined_at IS NULL` AND no linked `Booking` exists (`BookingRequest::scopePending()`), **counting soft-deleted bookings as still existing** (relation query uses `withTrashed()`) — otherwise deleting the linked `Booking` later would resurrect an already-confirmed request into the queue. Declining keeps the row (and its consent proof) but removes it from the admin queue instead of deleting it.
@@ -353,7 +357,7 @@ These additive tables preserve the existing booking/accounting records and keep 
 
 #### `payment_offers`
 
-One offer per approved-request or direct-booking flow. Stores the flow/state, hashed public token, booking/request/block links, stay dates, authorized amount/currency, locale, guest snapshot, integer-cent `price_snapshot`, exact localized terms snapshot/hash, policy snapshot, and consent evidence. `indicative_deadline_at` and `hold_expires_at` are separate: the indicative deadline is not an expiry or cancellation time; only a direct checkout hold uses `hold_expires_at`. Direct offers and their `pending_payment` availability blocks are created together under the property availability lock. Owner cancellation audit is stored in `cancellation_confirmed_by`, `cancellation_confirmed_at`, and `cancellation_snapshot`; deleting the linked user nulls the actor reference without deleting the payment history.
+One offer per approved-request or direct-booking flow. Stores the flow/state, hashed public token, booking/request/block links, stay dates, authorized amount/currency, locale, guest snapshot, integer-cent `price_snapshot`, exact localized terms snapshot/hash, policy snapshot, and consent evidence. Approved-request offers reuse the originating request's consent and policy snapshots rather than taking current settings. `indicative_deadline_at` and `hold_expires_at` are separate: the indicative deadline is not an expiry or cancellation time; only a direct checkout hold uses `hold_expires_at`. Direct offers and their `pending_payment` availability blocks are created together under the property availability lock. Owner cancellation audit is stored in `cancellation_confirmed_by`, `cancellation_confirmed_at`, and `cancellation_snapshot`; deleting the linked user nulls the actor reference without deleting the payment history.
 
 #### `payment_attempts`
 

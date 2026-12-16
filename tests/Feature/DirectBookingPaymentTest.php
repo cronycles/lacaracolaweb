@@ -62,6 +62,7 @@ class DirectBookingPaymentTest extends TestCase
 
     public function test_direct_submission_uses_server_price_and_creates_only_a_temporary_hold(): void
     {
+        Setting::set('stripe_free_cancellation_days', '23');
         $this->addPricingRule(10, 12);
         $expectedQuote = app(PricingQuoteService::class)->calculate('2030-07-10', '2030-07-13', 2, true);
 
@@ -85,6 +86,8 @@ class DirectBookingPaymentTest extends TestCase
         $this->assertSame(PaymentOffer::FLOW_DIRECT, $offer->flow);
         $this->assertSame($expectedQuote['total_cents'], $offer->amount_cents);
         $this->assertSame($expectedQuote['total_cents'], $offer->price_snapshot['amount_cents']);
+        $this->assertSame(23, $offer->policy_snapshot['free_cancellation_days']);
+        $this->assertStringContainsString('23 giorni', $offer->terms_snapshot['sections'][4]['text']);
         $this->assertSame(hash('sha256', $token), $offer->public_token_hash);
         $this->assertSame('Direct booking test', $offer->consent_user_agent);
         $this->assertNotNull($offer->consent_ip_address);
@@ -229,6 +232,8 @@ class DirectBookingPaymentTest extends TestCase
         $this->assertSame('pending', $block->reason);
         $this->assertSame($request->id, $block->booking_request_id);
         $this->assertSame($offer->consented_at->toISOString(), $request->terms_accepted_at->toISOString());
+        $this->assertSame($offer->terms_snapshot, $request->terms_snapshot);
+        $this->assertSame($offer->policy_snapshot, $request->policy_snapshot);
         $this->assertSame($offer->consent_ip_address, $request->ip_address);
         $this->assertSame($offer->consent_user_agent, $request->user_agent);
         $this->assertTrue($request->stripe_payment_eligible);
