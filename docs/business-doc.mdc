@@ -30,6 +30,10 @@ alwaysApply: true
   (30 minutes by default), not a booking request or confirmed booking. A
   booking is created only after payment is verified; dates without a valid
   price or available dates cannot proceed to checkout.
+- The localized Stripe Embedded Checkout shows payment methods enabled and
+  eligible for the account and transaction. Cards and supported device wallets
+  are handled by Stripe; PayPal is shown only when the merchant account and
+  Stripe payment-method integration support it.
 
 ### Availability form (form mode)
 - The calendar shows occupied days and makes them non-selectable.

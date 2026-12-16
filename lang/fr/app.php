@@ -452,6 +452,7 @@ return [
     'payment_checkout_total' => 'Total du séjour',
     'payment_checkout_parking' => 'Parking : :price, à régler sur place.',
     'payment_checkout_security' => 'Le paiement est traité de manière sécurisée par Stripe. Nous ne recevons ni ne stockons les données de carte.',
+    'payment_checkout_form_label' => 'Formulaire de paiement sécurisé',
     'payment_checkout_loading' => 'Préparation du paiement sécurisé…',
     'payment_checkout_retry' => 'Réessayer',
     'payment_checkout_pending' => 'Le paiement est en cours de vérification. Ne payez pas à nouveau ; la confirmation apparaîtra après vérification.',

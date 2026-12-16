@@ -100,6 +100,23 @@ class PaymentCheckoutTest extends TestCase
         }
     }
 
+    public function test_open_checkout_exposes_a_localized_accessible_payment_region(): void
+    {
+        foreach (['it', 'en', 'fr', 'de'] as $locale) {
+            $created = $this->createApprovedOffer(locale: $locale);
+
+            $this->get(route($locale.'.payment.show', ['token' => $created['token']]))
+                ->assertOk()
+                ->assertSee('aria-labelledby="payment-checkout-heading"', false)
+                ->assertSee(
+                    'id="stripe-checkout" role="region" aria-label="'.__('app.payment_checkout_form_label', [], $locale).'"',
+                    false,
+                )
+                ->assertSee('role="status" aria-live="polite" aria-atomic="true"', false)
+                ->assertSee('aria-describedby="payment-checkout-status"', false);
+        }
+    }
+
     public function test_private_checkout_does_not_send_the_bearer_url_to_analytics(): void
     {
         config([
@@ -208,7 +225,7 @@ class PaymentCheckoutTest extends TestCase
         $this->get(route('it.payment.show', ['token' => $created['token']]))
             ->assertOk()
             ->assertSee(__('app.payment_checkout_unavailable'))
-            ->assertDontSee('stripe-checkout');
+            ->assertDontSee('id="stripe-checkout"', false);
 
         $this->postJson($url, [])->assertStatus(410)->assertJson(['status' => 'unavailable']);
 

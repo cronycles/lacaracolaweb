@@ -458,6 +458,7 @@ return [
     'payment_checkout_total' => 'Stay total',
     'payment_checkout_parking' => 'Parking: :price, payable locally.',
     'payment_checkout_security' => 'Payment is securely handled by Stripe. We do not receive or store card details.',
+    'payment_checkout_form_label' => 'Secure payment form',
     'payment_checkout_loading' => 'Preparing secure checkout…',
     'payment_checkout_retry' => 'Try again',
     'payment_checkout_pending' => 'Payment is being verified. Do not pay again; we will show confirmation once it is verified.',

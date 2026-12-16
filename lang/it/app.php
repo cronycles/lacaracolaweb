@@ -467,6 +467,7 @@ return [
     'payment_checkout_total' => 'Totale soggiorno',
     'payment_checkout_parking' => 'Parcheggio: :price, da pagare in loco.',
     'payment_checkout_security' => 'Il pagamento è gestito in modo sicuro da Stripe. Non riceviamo né memorizziamo i dati della carta.',
+    'payment_checkout_form_label' => 'Modulo di pagamento sicuro',
     'payment_checkout_loading' => 'Preparazione del pagamento…',
     'payment_checkout_retry' => 'Riprova',
     'payment_checkout_pending' => 'Pagamento in verifica. Non ripeterlo: ti mostreremo la conferma appena sarà verificato.',

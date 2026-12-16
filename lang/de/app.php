@@ -459,6 +459,7 @@ return [
     'payment_checkout_total' => 'Gesamtbetrag des Aufenthalts',
     'payment_checkout_parking' => 'Parkplatz: :price, vor Ort zu bezahlen.',
     'payment_checkout_security' => 'Die Zahlung wird sicher von Stripe abgewickelt. Wir erhalten oder speichern keine Kartendaten.',
+    'payment_checkout_form_label' => 'Sicheres Zahlungsformular',
     'payment_checkout_loading' => 'Sicherer Checkout wird vorbereitet…',
     'payment_checkout_retry' => 'Erneut versuchen',
     'payment_checkout_pending' => 'Die Zahlung wird geprüft. Zahlen Sie nicht erneut; die Bestätigung erscheint nach der Prüfung.',
