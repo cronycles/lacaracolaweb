@@ -459,6 +459,11 @@ return [
     'payment_checkout_paid' => 'Paiement reçu et réservation confirmée.',
     'payment_checkout_unavailable' => 'Cette offre de paiement n’est plus disponible. Contactez le propriétaire pour obtenir de l’aide.',
     'payment_checkout_error' => 'Le paiement n’a pas pu être ouvert. Réessayez ; les tentatives sont gérées de manière sécurisée.',
+    'payment_checkout_fallback_intro' => 'Stripe n’a pas pu démarrer le paiement. Vous pouvez envoyer une demande au propriétaire à la place ; il ne s’agit pas d’une réservation confirmée et aucun nouveau paiement ne sera lancé.',
+    'payment_checkout_fallback_action' => 'Envoyer une demande au propriétaire',
+    'payment_checkout_fallback_submitting' => 'Envoi de votre demande au propriétaire…',
+    'payment_checkout_fallback_error' => 'La demande n’a pas pu être envoyée. Veuillez réessayer.',
+    'payment_checkout_fallback_unavailable' => 'Nous ne pouvons pas envoyer la demande : les dates ne sont peut-être plus disponibles ou le paiement doit être vérifié. Aucune demande n’a été créée.',
     'payment_checkout_javascript_required' => 'JavaScript doit être activé pour payer.',
 
 ];

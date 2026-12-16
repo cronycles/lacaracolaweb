@@ -465,6 +465,11 @@ return [
     'payment_checkout_paid' => 'Payment received and booking confirmed.',
     'payment_checkout_unavailable' => 'This payment offer is no longer available. Contact the owner for help.',
     'payment_checkout_error' => 'Checkout could not be opened. Please try again; retries are handled safely.',
+    'payment_checkout_fallback_intro' => 'Stripe could not start the payment. You can instead send a request to the owner; this is not a confirmed booking and no new payment will be started.',
+    'payment_checkout_fallback_action' => 'Send a request to the owner',
+    'payment_checkout_fallback_submitting' => 'Sending your request to the owner…',
+    'payment_checkout_fallback_error' => 'The request could not be sent. Please try again.',
+    'payment_checkout_fallback_unavailable' => 'We cannot send the request: the dates may no longer be available or the payment needs to be verified. No request was created.',
     'payment_checkout_javascript_required' => 'JavaScript must be enabled to pay.',
 
 ];

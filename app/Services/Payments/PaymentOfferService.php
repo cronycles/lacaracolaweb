@@ -216,6 +216,152 @@ class PaymentOfferService
     }
 
     /**
+     * Transfer a direct-payment hold to a normal owner-approved request after a definite startup failure.
+     *
+     * @return array{request: BookingRequest, created: bool}
+     */
+    public function fallbackDirectOfferToRequest(string $token): array
+    {
+        $offerId = $this->findByPublicToken($token)->id;
+
+        return $this->availabilityLockService->synchronize(function () use ($offerId): array {
+            $offer = PaymentOffer::query()->whereKey($offerId)->lockForUpdate()->firstOrFail();
+
+            if ($offer->flow !== PaymentOffer::FLOW_DIRECT) {
+                throw new PaymentCheckoutUnavailable('Only direct offers can become owner-approved requests.');
+            }
+
+            if ($offer->state === PaymentOffer::STATE_CANCELLED && $offer->booking_request_id !== null) {
+                $existingRequest = BookingRequest::query()->find($offer->booking_request_id);
+
+                if ($existingRequest !== null) {
+                    return ['request' => $existingRequest, 'created' => false];
+                }
+            }
+
+            $guest = $offer->guest_snapshot ?? [];
+            $termsVersion = $offer->terms_snapshot['version'] ?? null;
+            if (
+                $offer->state !== PaymentOffer::STATE_OPEN
+                || $offer->revoked_at !== null
+                || $offer->hold_expires_at === null
+                || $offer->hold_expires_at->isPast()
+                || $offer->consented_at === null
+                || ! is_string($termsVersion)
+                || $termsVersion === ''
+                || ! is_string($guest['first_name'] ?? null)
+                || ! is_string($guest['last_name'] ?? null)
+                || ! is_string($guest['email'] ?? null)
+                || ! is_string($guest['phone'] ?? null)
+                || ! is_numeric($guest['adults'] ?? null)
+            ) {
+                throw new PaymentCheckoutUnavailable('This payment offer cannot be converted to a request.');
+            }
+
+            $attempts = $offer->attempts()->lockForUpdate()->get();
+            if ($this->hasUnresolvedSuccess($attempts->modelKeys())) {
+                throw new PaymentCheckoutUnavailable('The payment outcome must be reconciled before requesting a booking.');
+            }
+
+            $unclaimedAttempts = [];
+            foreach ($attempts as $attempt) {
+                $snapshot = $attempt->provider_snapshot ?? [];
+                $unclaimedCreation = $attempt->state === PaymentAttempt::STATE_CREATED
+                    && $attempt->provider_checkout_session_id === null
+                    && ($snapshot['checkout_creation_started'] ?? null) === false;
+                $definiteFailure = $attempt->state === PaymentAttempt::STATE_FAILED
+                    && $attempt->provider_checkout_session_id === null
+                    && $attempt->failed_at !== null
+                    && ($snapshot['checkout_creation_started'] ?? null) === true;
+
+                if ($unclaimedCreation) {
+                    $unclaimedAttempts[] = $attempt;
+
+                    continue;
+                }
+
+                if (! $definiteFailure) {
+                    throw new PaymentCheckoutUnavailable('The payment outcome must be reconciled before requesting a booking.');
+                }
+            }
+
+            $block = $offer->availability_block_id === null
+                ? null
+                : AvailabilityBlock::query()->whereKey($offer->availability_block_id)->lockForUpdate()->first();
+            if (
+                $block === null
+                || $block->reason !== 'pending_payment'
+                || $block->booking_id !== null
+                || $block->booking_request_id !== null
+                || $block->start_date->toDateString() !== $offer->checkin->toDateString()
+                || $block->end_date->toDateString() !== $offer->checkout->toDateString()
+                || ! $this->availabilityService->isAvailable(
+                    $offer->checkin->toDateString(),
+                    $offer->checkout->toDateString(),
+                    ignoreBlockId: $block->id,
+                )
+            ) {
+                throw new PaymentCheckoutUnavailable('The requested dates are no longer available.');
+            }
+
+            $adults = (int) $guest['adults'];
+            $children = (int) ($guest['children'] ?? 0);
+            $babies = (int) ($guest['babies'] ?? 0);
+            $pets = (int) ($guest['pets'] ?? 0);
+            $parkingRequested = (bool) ($guest['parking_requested'] ?? false);
+            $quote = $this->pricingQuoteService->calculate(
+                $offer->checkin->toDateString(),
+                $offer->checkout->toDateString(),
+                $adults + $children,
+                $parkingRequested,
+            );
+            $request = BookingRequest::create([
+                'first_name' => $guest['first_name'],
+                'last_name' => $guest['last_name'],
+                'email' => $guest['email'],
+                'phone' => $guest['phone'],
+                'checkin' => $offer->checkin,
+                'checkout' => $offer->checkout,
+                'adults' => $adults,
+                'children' => $children,
+                'babies' => $babies,
+                'pets' => $pets,
+                'parking_requested' => $parkingRequested,
+                'message' => $guest['message'] ?? null,
+                'newsletter' => (bool) ($guest['newsletter'] ?? false),
+                'terms_accepted_at' => $offer->consented_at,
+                'stripe_payment_eligible' => $this->paymentPolicySettings->current()['enabled'],
+                'ip_address' => $offer->consent_ip_address,
+                'user_agent' => $offer->consent_user_agent,
+                'locale' => $offer->locale,
+                'estimated_stay_amount' => $quote['available'] ? $quote['stay_cents'] / 100 : null,
+                'estimated_cleaning_amount' => $quote['available'] ? $quote['cleaning_cents'] / 100 : null,
+                'estimated_linen_amount' => $quote['available'] ? $quote['linen_cents'] / 100 : null,
+                'estimated_parking_amount' => $quote['available'] && $parkingRequested
+                    ? $quote['parking_cents'] / 100
+                    : null,
+                'estimated_total_amount' => $quote['available'] ? $quote['total_cents'] / 100 : null,
+            ]);
+
+            foreach ($unclaimedAttempts as $attempt) {
+                $attempt->update(['state' => PaymentAttempt::STATE_CANCELLED]);
+            }
+
+            $block->update([
+                'reason' => 'pending',
+                'booking_request_id' => $request->id,
+            ]);
+            $offer->update([
+                'booking_request_id' => $request->id,
+                'state' => PaymentOffer::STATE_CANCELLED,
+                'revoked_at' => now(),
+            ]);
+
+            return ['request' => $request, 'created' => true];
+        });
+    }
+
+    /**
      * Create the first approved-request offer from the owner's reviewed booking total.
      *
      * @return array{offer: PaymentOffer, token: string}

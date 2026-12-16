@@ -55,6 +55,7 @@ class PaymentCheckoutController extends Controller
             'checkin' => $offer->checkin->locale($locale)->translatedFormat('d M Y'),
             'checkout' => $offer->checkout->locale($locale)->translatedFormat('d M Y'),
             'sessionUrl' => route($locale.'.payment.session', ['token' => $token]),
+            'fallbackUrl' => route($locale.'.payment.fallback', ['token' => $token]),
             'publishableKey' => (string) config('services.stripe.key', ''),
         ]);
 
@@ -104,6 +105,8 @@ class PaymentCheckoutController extends Controller
             return $this->privateResponse(response()->json([
                 'status' => 'error',
                 'message' => __('app.payment_checkout_error'),
+                'fallback_available' => $offer->flow === PaymentOffer::FLOW_DIRECT
+                    && ! $exception->outcomeUncertain,
             ], $exception->outcomeUncertain ? 503 : 502));
         }
     }

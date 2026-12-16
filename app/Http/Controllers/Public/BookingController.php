@@ -12,6 +12,7 @@ use App\Models\BookingRequest;
 use App\Models\Setting;
 use App\Services\AvailabilityLockService;
 use App\Services\AvailabilityService;
+use App\Services\Payments\PaymentCheckoutUnavailable;
 use App\Services\Payments\PaymentOfferService;
 use App\Services\Payments\PaymentPolicySettings;
 use App\Services\PricingQuoteService;
@@ -238,30 +239,7 @@ class BookingController extends Controller
         }
 
         session()->flash('booking_request', $data);
-
-        try {
-            Mail::to(config('apartment.email'))->send(new BookingRequestMail($data, $bookingRequest));
-        } catch (\Throwable $e) {
-            Log::error('BookingRequestMail failed to send', [
-                'error' => $e->getMessage(),
-                'first_name' => $data['first_name'],
-                'last_name' => $data['last_name'],
-                'email' => $data['email'],
-                'checkin' => $data['checkin'],
-            ]);
-        }
-
-        try {
-            Mail::to($data['email'])->send(new BookingRequestPendingMail($bookingRequest));
-        } catch (\Throwable $e) {
-            Log::error('BookingRequestPendingMail failed to send', [
-                'error' => $e->getMessage(),
-                'first_name' => $data['first_name'],
-                'last_name' => $data['last_name'],
-                'email' => $data['email'],
-                'checkin' => $data['checkin'],
-            ]);
-        }
+        $this->sendBookingRequestNotifications($bookingRequest, $data);
 
         return $request->wantsJson()
             ? response()->json(['success' => true])
@@ -300,12 +278,115 @@ class BookingController extends Controller
             : redirect()->to($paymentUrl);
     }
 
-    private function directPaymentJsonResponse(string $redirectUrl): JsonResponse
+    public function fallbackDirectPayment(
+        Request $request,
+        string $token,
+        PaymentOfferService $paymentOfferService,
+    ): JsonResponse {
+        $offer = $paymentOfferService->findByPublicToken($token);
+        if ($request->segment(1) !== $offer->locale) {
+            abort(404);
+        }
+
+        try {
+            $result = $paymentOfferService->fallbackDirectOfferToRequest($token);
+        } catch (PaymentCheckoutUnavailable) {
+            return $this->privateJsonResponse([
+                'status' => 'unavailable',
+                'message' => __('app.payment_checkout_fallback_unavailable'),
+            ], 409);
+        }
+
+        if ($result['created']) {
+            $data = $this->bookingRequestMailData($result['request']);
+            session()->flash('booking_request', $data);
+            $this->sendBookingRequestNotifications($result['request'], $data);
+        }
+
+        return $this->directPaymentJsonResponse(
+            route_locale('booking.thanks'),
+            $result['created'] ? 201 : 200,
+        );
+    }
+
+    private function directPaymentJsonResponse(string $redirectUrl, int $status = 201): JsonResponse
     {
-        return response()->json(['redirect_url' => $redirectUrl], 201)
+        return $this->privateJsonResponse(['redirect_url' => $redirectUrl], $status);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function privateJsonResponse(array $data, int $status): JsonResponse
+    {
+        return response()->json($data, $status)
             ->header('Cache-Control', 'private, no-store, max-age=0')
             ->header('Referrer-Policy', 'no-referrer')
             ->header('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
+
+    /**
+     * @return array{
+     *   checkin: string,
+     *   checkout: string,
+     *   adults: int,
+     *   children: int,
+     *   babies: int,
+     *   pets: int,
+     *   first_name: string,
+     *   last_name: string,
+     *   email: string,
+     *   phone: string|null,
+     *   message: string|null,
+     *   newsletter: bool
+     * }
+     */
+    private function bookingRequestMailData(BookingRequest $bookingRequest): array
+    {
+        return [
+            'checkin' => $bookingRequest->checkin->toDateString(),
+            'checkout' => $bookingRequest->checkout->toDateString(),
+            'adults' => $bookingRequest->adults,
+            'children' => $bookingRequest->children,
+            'babies' => $bookingRequest->babies,
+            'pets' => $bookingRequest->pets,
+            'first_name' => $bookingRequest->first_name,
+            'last_name' => $bookingRequest->last_name,
+            'email' => $bookingRequest->email,
+            'phone' => $bookingRequest->phone,
+            'message' => $bookingRequest->message,
+            'newsletter' => $bookingRequest->newsletter,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function sendBookingRequestNotifications(BookingRequest $bookingRequest, array $data): void
+    {
+        try {
+            Mail::to(config('apartment.email'))->send(new BookingRequestMail($data, $bookingRequest));
+        } catch (\Throwable $e) {
+            Log::error('BookingRequestMail failed to send', [
+                'error' => $e->getMessage(),
+                'first_name' => $data['first_name'],
+                'last_name' => $data['last_name'],
+                'email' => $data['email'],
+                'checkin' => $data['checkin'],
+            ]);
+        }
+
+        try {
+            Mail::to($data['email'])->send(new BookingRequestPendingMail($bookingRequest));
+        } catch (\Throwable $e) {
+            Log::error('BookingRequestPendingMail failed to send', [
+                'error' => $e->getMessage(),
+                'first_name' => $data['first_name'],
+                'last_name' => $data['last_name'],
+                'email' => $data['email'],
+                'checkin' => $data['checkin'],
+            ]);
+        }
     }
 
     public function thanks(): View

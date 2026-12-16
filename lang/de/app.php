@@ -466,6 +466,11 @@ return [
     'payment_checkout_paid' => 'Zahlung eingegangen und Buchung bestätigt.',
     'payment_checkout_unavailable' => 'Dieses Zahlungsangebot ist nicht mehr verfügbar. Wenden Sie sich an den Eigentümer.',
     'payment_checkout_error' => 'Der Checkout konnte nicht geöffnet werden. Bitte versuchen Sie es erneut; Wiederholungen werden sicher verarbeitet.',
+    'payment_checkout_fallback_intro' => 'Stripe konnte die Zahlung nicht starten. Sie können stattdessen eine Anfrage an den Eigentümer senden; dies ist keine bestätigte Buchung und es wird keine neue Zahlung gestartet.',
+    'payment_checkout_fallback_action' => 'Anfrage an den Eigentümer senden',
+    'payment_checkout_fallback_submitting' => 'Ihre Anfrage wird an den Eigentümer gesendet…',
+    'payment_checkout_fallback_error' => 'Die Anfrage konnte nicht gesendet werden. Bitte versuchen Sie es erneut.',
+    'payment_checkout_fallback_unavailable' => 'Wir können die Anfrage nicht senden: Die Daten sind möglicherweise nicht mehr verfügbar oder die Zahlung muss überprüft werden. Es wurde keine Anfrage erstellt.',
     'payment_checkout_javascript_required' => 'Zum Bezahlen muss JavaScript aktiviert sein.',
 
 ];

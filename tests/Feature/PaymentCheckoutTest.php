@@ -113,8 +113,22 @@ class PaymentCheckoutTest extends TestCase
                     false,
                 )
                 ->assertSee('role="status" aria-live="polite" aria-atomic="true"', false)
-                ->assertSee('aria-describedby="payment-checkout-status"', false);
+                ->assertSee('aria-describedby="payment-checkout-status"', false)
+                ->assertDontSee('id="payment-checkout-fallback"');
         }
+    }
+
+    public function test_direct_checkout_fallback_is_localized_and_hidden_until_startup_fails(): void
+    {
+        $this->addPricingRule();
+        $created = app(PaymentOfferService::class)->createDirectOffer($this->directInput(), null, null);
+
+        $this->get(route('it.payment.show', ['token' => $created['token']]))
+            ->assertOk()
+            ->assertSee('id="payment-checkout-fallback" class="payment-checkout__fallback" role="region"', false)
+            ->assertSee('aria-live="polite" hidden', false)
+            ->assertSee(__('app.payment_checkout_fallback_intro'), false)
+            ->assertSee(__('app.payment_checkout_fallback_action'), false);
     }
 
     public function test_private_checkout_does_not_send_the_bearer_url_to_analytics(): void
@@ -244,7 +258,9 @@ class PaymentCheckoutTest extends TestCase
             'invalid_request',
         );
 
-        $this->postJson($url, [])->assertStatus(502);
+        $this->postJson($url, [])
+            ->assertStatus(502)
+            ->assertJsonPath('fallback_available', true);
         $firstAttempt = PaymentAttempt::query()->where('payment_offer_id', $created['offer']->id)->firstOrFail();
         $this->assertSame(PaymentAttempt::STATE_FAILED, $firstAttempt->state);
 
@@ -266,7 +282,9 @@ class PaymentCheckoutTest extends TestCase
             'connection_error',
         );
 
-        $this->postJson($url, [])->assertStatus(503);
+        $this->postJson($url, [])
+            ->assertStatus(503)
+            ->assertJsonPath('fallback_available', false);
         $attempt = PaymentAttempt::query()->where('payment_offer_id', $created['offer']->id)->firstOrFail();
         $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $attempt->state);
 

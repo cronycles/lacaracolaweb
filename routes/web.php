@@ -74,6 +74,10 @@ foreach ($locales as $locale) {
             ->where('token', '[A-Za-z0-9]{64}')
             ->middleware('throttle:10,1')
             ->name('payment.session');
+        Route::post('/'.$slug['payment'].'/{token}/request', [BookingController::class, 'fallbackDirectPayment'])
+            ->where('token', '[A-Za-z0-9]{64}')
+            ->middleware('throttle:10,1')
+            ->name('payment.fallback');
     });
 }
 

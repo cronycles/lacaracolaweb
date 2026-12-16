@@ -5,14 +5,19 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Contracts\Payments\PaymentGatewayInterface;
+use App\Mail\BookingRequestMail;
+use App\Mail\BookingRequestPendingMail;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
 use App\Models\BookingRequest;
+use App\Models\PaymentAttempt;
 use App\Models\PaymentOffer;
 use App\Models\PricingRule;
 use App\Models\Setting;
+use App\Services\Payments\PaymentOfferService;
 use App\Services\PricingQuoteService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Mail;
 use Tests\Fakes\Payments\FakePaymentGateway;
 use Tests\TestCase;
 
@@ -195,6 +200,114 @@ class DirectBookingPaymentTest extends TestCase
         $this->assertDatabaseCount('payment_offers', 1);
         $this->assertDatabaseCount('availability_blocks', 1);
         $this->assertSame(0, Booking::query()->count());
+    }
+
+    public function test_definite_checkout_failure_can_become_one_owner_approved_request(): void
+    {
+        Mail::fake();
+        $this->addPricingRule(10, 12);
+        $service = app(PaymentOfferService::class);
+        $created = $service->createDirectOffer($this->bookingInput(), '203.0.113.12', 'Fallback test');
+        $attempt = $service->startAttempt($created['offer']->id);
+        $this->assertTrue($service->claimCheckoutCreation($attempt->id));
+        $service->markAttemptFailed($attempt->id, 'invalid_request');
+
+        $response = $this->postJson(route('it.payment.fallback', ['token' => $created['token']]))
+            ->assertCreated()
+            ->assertJsonPath('redirect_url', route('it.booking.thanks'))
+            ->assertHeader('Referrer-Policy', 'no-referrer')
+            ->assertHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+
+        $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
+        $request = BookingRequest::query()->firstOrFail();
+        $offer = $created['offer']->fresh();
+        $block = AvailabilityBlock::query()->firstOrFail();
+
+        $this->assertSame(PaymentOffer::STATE_CANCELLED, $offer->state);
+        $this->assertNotNull($offer->revoked_at);
+        $this->assertSame($request->id, $offer->booking_request_id);
+        $this->assertSame('pending', $block->reason);
+        $this->assertSame($request->id, $block->booking_request_id);
+        $this->assertSame($offer->consented_at->toISOString(), $request->terms_accepted_at->toISOString());
+        $this->assertSame($offer->consent_ip_address, $request->ip_address);
+        $this->assertSame($offer->consent_user_agent, $request->user_agent);
+        $this->assertTrue($request->stripe_payment_eligible);
+        $this->assertSame(1, BookingRequest::query()->count());
+        $this->assertSame(0, Booking::query()->count());
+        $this->assertSame(PaymentAttempt::STATE_FAILED, $attempt->fresh()->state);
+
+        $this->postJson(route('it.payment.fallback', ['token' => $created['token']]))
+            ->assertOk()
+            ->assertJsonPath('redirect_url', route('it.booking.thanks'));
+
+        $this->assertSame(1, BookingRequest::query()->count());
+        $this->assertSame(1, AvailabilityBlock::query()->count());
+        Mail::assertSent(BookingRequestMail::class, 1);
+        Mail::assertSent(BookingRequestPendingMail::class, 1);
+    }
+
+    public function test_direct_fallback_rechecks_availability_and_original_consent(): void
+    {
+        $this->addPricingRule(10, 12);
+        $service = app(PaymentOfferService::class);
+        $created = $service->createDirectOffer($this->bookingInput(), null, null);
+        $attempt = $service->startAttempt($created['offer']->id);
+        $this->assertTrue($service->claimCheckoutCreation($attempt->id));
+        $service->markAttemptFailed($attempt->id, 'invalid_request');
+
+        AvailabilityBlock::create([
+            'start_date' => '2030-07-11',
+            'end_date' => '2030-07-12',
+            'reason' => 'owner',
+        ]);
+
+        $this->postJson(route('it.payment.fallback', ['token' => $created['token']]))
+            ->assertConflict()
+            ->assertJsonPath('message', __('app.payment_checkout_fallback_unavailable'));
+
+        $this->assertDatabaseCount('booking_requests', 0);
+        $this->assertDatabaseHas('availability_blocks', [
+            'id' => $created['offer']->availability_block_id,
+            'reason' => 'pending_payment',
+            'booking_request_id' => null,
+        ]);
+    }
+
+    public function test_direct_fallback_requires_the_original_consent_evidence(): void
+    {
+        $this->addPricingRule(10, 12);
+        $created = app(PaymentOfferService::class)->createDirectOffer($this->bookingInput(), null, null);
+        $created['offer']->update(['consented_at' => null]);
+
+        $this->postJson(route('it.payment.fallback', ['token' => $created['token']]))
+            ->assertConflict()
+            ->assertJsonPath('message', __('app.payment_checkout_fallback_unavailable'));
+
+        $this->assertDatabaseCount('booking_requests', 0);
+        $this->assertDatabaseHas('availability_blocks', [
+            'id' => $created['offer']->availability_block_id,
+            'reason' => 'pending_payment',
+            'booking_request_id' => null,
+        ]);
+    }
+
+    public function test_direct_fallback_is_blocked_while_payment_outcome_is_uncertain(): void
+    {
+        $this->addPricingRule(10, 12);
+        $service = app(PaymentOfferService::class);
+        $created = $service->createDirectOffer($this->bookingInput(), null, null);
+        $attempt = $service->startAttempt($created['offer']->id);
+        $this->assertTrue($service->claimCheckoutCreation($attempt->id));
+        $service->markAttemptUncertain($attempt->id, 'connection_error');
+
+        $this->postJson(route('it.payment.fallback', ['token' => $created['token']]))
+            ->assertConflict()
+            ->assertJsonPath('message', __('app.payment_checkout_fallback_unavailable'));
+
+        $this->assertDatabaseCount('booking_requests', 0);
+        $this->assertSame(PaymentOffer::STATE_PROCESSING, $created['offer']->fresh()->state);
+        $this->assertSame(PaymentAttempt::STATE_UNCERTAIN, $attempt->fresh()->state);
+        $this->assertSame('pending_payment', AvailabilityBlock::query()->firstOrFail()->reason);
     }
 
     public function test_direct_mode_does_not_accept_legacy_owner_approved_requests(): void
