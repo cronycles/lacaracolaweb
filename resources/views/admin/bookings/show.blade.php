@@ -418,7 +418,7 @@
         {{-- Financial summary --}}
         <div class="a-card" style="margin-top:1.25rem">
             <div class="a-card__title">Dati economici</div>
-            <table class="a-table">
+            <table class="a-table booking-financial-table">
                 <tbody>
                     @if(auth()->user()->hasPermission('view_accounting'))
                     <tr>

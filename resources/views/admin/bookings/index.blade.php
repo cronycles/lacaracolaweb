@@ -25,7 +25,7 @@
             <p style="color:#6b7f89;font-size:.875rem">Nessuna prenotazione registrata.</p>
         @else
             <div class="a-table-wrap">
-            <table class="a-table">
+            <table class="a-table a-table--responsive-cards">
                 <thead>
                     <tr>
                         <th>Ospite / Tipo</th>
@@ -50,23 +50,23 @@
                                 $isPast  = $item->checkout->lte($today);
                             @endphp
                             <tr class="{{ $isToday ? 'row--today' : ($isPast ? 'row--past' : '') }}" @if($item->isCanceled()) style="opacity:.72" @endif>
-                                <td>
+                                <td data-label="Ospite / Tipo">
                                     <a href="{{ route('admin.bookings.show', $item) }}"
                                        style="color:#30596C;font-weight:600;text-decoration:none">
                                         {{ $item->person->full_name }}
                                     </a>
                                 </td>
-                                <td>
+                                <td data-label="Stato">
                                     @if($item->isCanceled())
                                         <span class="badge badge--canceled">cancellata</span>
                                     @else
                                         <span class="badge badge--booked">attiva</span>
                                     @endif
                                 </td>
-                                <td>{{ $item->checkin->format('d/m/Y') }}</td>
-                                <td>{{ $item->checkout->format('d/m/Y') }}</td>
-                                <td>{{ $item->nights }}</td>
-                                <td>
+                                <td data-label="Check-in">{{ $item->checkin->format('d/m/Y') }}</td>
+                                <td data-label="Check-out">{{ $item->checkout->format('d/m/Y') }}</td>
+                                <td data-label="Notti">{{ $item->nights }}</td>
+                                <td data-label="Ospiti">
                                     {{ $item->total_guests }}
                                     @if (($item->babies ?? 0) > 0)
                                         <span title="{{ $item->babies }} neonato/i" aria-label="{{ $item->babies }} neonato/i" style="font-size:.85em">👶</span>
@@ -75,8 +75,8 @@
                                         <span title="{{ $item->pets }} animale/i" aria-label="{{ $item->pets }} animale/i" style="font-size:.85em">🐾</span>
                                     @endif
                                 </td>
-                                <td><span class="badge badge--{{ $item->source }}">{{ $item->source }}</span></td>
-                                <td>
+                                <td data-label="Origine"><span class="badge badge--{{ $item->source }}">{{ $item->source }}</span></td>
+                                <td data-label="Pulizie">
                                     @if($item->cleaning_amount)
                                         <span class="badge badge--{{ $item->cleaning_paid ? 'paid' : 'unpaid' }}"
                                               title="{{ $item->cleaning_paid ? 'Pagate' : 'Da pagare' }}">
@@ -86,7 +86,7 @@
                                         —
                                     @endif
                                 </td>
-                                <td>
+                                <td data-label="Biancheria">
                                     @if($item->linen_amount)
                                         <span class="badge badge--{{ $item->linen_paid ? 'paid' : 'unpaid' }}"
                                               title="{{ $item->linen_paid ? 'Pagata' : 'Da pagare' }}">
@@ -95,7 +95,8 @@
                                     @else
                                         —
                                     @endif
-                                </td>                                <td>
+                                </td>
+                                <td data-label="Posto auto">
                                     @if($item->parking_amount)
                                         <span class="badge badge--{{ $item->parking_paid ? 'paid' : 'unpaid' }}"
                                               title="{{ $item->parking_paid ? 'Incassato' : 'Da incassare' }}">
@@ -104,7 +105,8 @@
                                     @else
                                         &mdash;
                                     @endif
-                                </td>                                <td style="white-space:nowrap">
+                                </td>
+                                <td data-label="Azioni">
                                     <a href="{{ route('admin.bookings.show', $item) }}" class="btn btn--outline btn--sm">Vedi</a>
                                 </td>
                             </tr>
@@ -115,26 +117,26 @@
                                 $isPast  = $item->end_date->lte($today);
                             @endphp
                             <tr class="{{ $isToday ? 'row--today' : ($isPast ? 'row--past' : '') }}">
-                                <td style="color:#6b7f89">
+                                <td data-label="Ospite / Tipo" style="color:#6b7f89">
                                     <strong>{{ $item->reason === 'pending_payment' ? 'Pagamento in attesa' : ucfirst($item->reason) }}</strong>
                                     @if ($item->notes)
                                         <div style="font-size:.85rem;color:#999">{{ $item->notes }}</div>
                                     @endif
                                 </td>
-                                <td>
+                                <td data-label="Stato">
                                     <span class="badge badge--{{ $item->reason === 'owner' ? 'owner' : ($item->reason === 'pending_payment' ? 'payment-pending' : 'maintenance') }}">
                                         {{ $item->reason === 'owner' ? 'Proprietario' : ($item->reason === 'pending_payment' ? 'Pagamento in attesa' : 'Chiusa') }}
                                     </span>
                                 </td>
-                                <td>{{ $item->start_date->format('d/m/Y') }}</td>
-                                <td>{{ $item->end_date->format('d/m/Y') }}</td>
-                                <td>{{ $item->start_date->diffInDays($item->end_date) }}</td>
-                                <td>—</td>
-                                <td>—</td>
-                                <td>—</td>
-                                <td>—</td>
-                                <td>—</td>
-                                <td style="white-space:nowrap">
+                                <td data-label="Check-in">{{ $item->start_date->format('d/m/Y') }}</td>
+                                <td data-label="Check-out">{{ $item->end_date->format('d/m/Y') }}</td>
+                                <td data-label="Notti">{{ $item->start_date->diffInDays($item->end_date) }}</td>
+                                <td data-label="Ospiti">—</td>
+                                <td data-label="Origine">—</td>
+                                <td data-label="Pulizie">—</td>
+                                <td data-label="Biancheria">—</td>
+                                <td data-label="Posto auto">—</td>
+                                <td data-label="Azioni">
                                     <a href="{{ route('admin.bookings.show-block', $item) }}" class="btn btn--outline btn--sm">Vedi</a>
                                 </td>
                             </tr>
@@ -147,7 +149,7 @@
             <div class="pagination-wrap">
                 {{ $items->links() }}
             </div>
-            <div style="margin-top:.75rem;font-size:.75rem;color:#6b7f89;display:flex;gap:1rem;align-items:center">
+            <div style="margin-top:.75rem;font-size:.75rem;color:#6b7f89;display:flex;gap:1rem;align-items:center;flex-wrap:wrap">
                 <strong style="color:#444">Legenda:</strong>
                 <span class="badge badge--paid">€ X,XX</span> pagato / incassato
                 <span class="badge badge--unpaid">€ X,XX</span> da pagare / da incassare

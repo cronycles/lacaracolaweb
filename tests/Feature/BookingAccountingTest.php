@@ -183,11 +183,16 @@ class BookingAccountingTest extends TestCase
         $this->get(route('admin.tax-declaration.index', ['year' => 2026]))
             ->assertOk()
             ->assertViewHas('totals', fn ($totals) => $totals['income'] == 750);
+        $this->get(route('admin.bookings.index'))
+            ->assertOk()
+            ->assertSee('a-table--responsive-cards')
+            ->assertSee('data-label="Check-in"', false);
         $this->get(route('admin.bookings.show', $booking))
             ->assertOk()
             ->assertSee('Commissione Stripe')
             ->assertSee('Rimborsi Stripe')
-            ->assertSee('Dispute Stripe');
+            ->assertSee('Dispute Stripe')
+            ->assertSee('booking-financial-table');
 
         $hostKeeper = User::factory()->create([
             'role_id' => Role::query()->where('name', 'host_keeper')->firstOrFail()->id,

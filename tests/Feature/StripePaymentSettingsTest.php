@@ -151,6 +151,8 @@ class StripePaymentSettingsTest extends TestCase
         $this->actingAs($this->superAdmin)
             ->get('/admin/impostazioni')
             ->assertOk()
+            ->assertSee('admin-settings-page')
+            ->assertSee('settings-payment-policy')
             ->assertDontSee($secret);
     }
 

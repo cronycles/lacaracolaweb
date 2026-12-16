@@ -40,7 +40,7 @@
 - [x] 5.3 Build the localized, accessible, mobile-first embedded checkout and pending/success/failure states with cards, wallets and PayPal when supported; verify narrow mobile and desktop viewports, keyboard use, browser return, redirects, unavailable methods and no card details through the application.
 - [x] 5.4 Offer a normal owner-approved request only on definite Stripe startup failure and explicit guest choice; verify revalidated availability/consent and no duplicate request where a payment outcome is uncertain.
 - [x] 5.5 Update four-locale terms and consent snapshots for both booking paths, approved payment and cancellation policies; obtain owner/legal approval and verify the accepted version and policy persist after settings changes.
-- [ ] 5.6 Apply mobile-first layout to payment settings and admin views and update `docs/business-doc.mdc` and `docs/specific-tech-frontend-doc.mdc`; verify public and admin controls on narrow screens without horizontal overflow.
+- [x] 5.6 Apply mobile-first layout to payment settings and admin views and update `docs/business-doc.mdc` and `docs/specific-tech-frontend-doc.mdc`; verify public and admin controls on narrow screens without horizontal overflow.
 
 ## 6. External conflicts and staging
 

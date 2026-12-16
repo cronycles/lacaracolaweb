@@ -214,7 +214,7 @@ repeats the stay contact, house address with map links, cancellation deadline, a
 - People/guest management and stay history consultation.
 - Newsletter subscribers listing and campaign management: reusable bilingual block templates, preview/test-send, filtered recipient selection, manual addresses, per-recipient queued delivery history, signed unsubscribe, and admin reactivation. Campaigns use one shared subject and do not BCC the full recipient list.
 - Manual Interhome PDF import with booking/block creation.
-- Admin settings persist external-link, owner-approved request, or direct Stripe booking mode, plus editable pricing/tax values and non-secret Stripe policy (explicitly disabled by default). Direct mode requires Stripe activation and matching environment credentials; changing modes does not revoke offers already sent. Stripe credentials remain environment-only; the indicative approved-payment period never auto-cancels a booking.
+- Admin settings persist external-link, owner-approved request, or direct Stripe booking mode, plus editable pricing/tax values and non-secret Stripe policy (explicitly disabled by default). Direct mode requires Stripe activation and matching environment credentials; changing modes does not revoke offers already sent. Stripe credentials remain environment-only; the indicative approved-payment period never auto-cancels a booking. Payment controls remain a single-column form on phones with full-width save actions; booking lists and payment details adapt to readable cards/label-value rows instead of forcing page-wide horizontal scrolling.
 - Admin password change available in private area.
 - Tax declaration page (`/admin/dichiarazione-redditi`):
     - Accessible with `view_accounting` permission.

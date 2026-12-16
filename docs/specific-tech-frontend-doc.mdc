@@ -352,6 +352,22 @@ Stripe is explicitly enabled and the server has matching environment
 credentials, webhook secret, and an HTTPS application URL. Switching modes
 does not invalidate existing payment offers.
 
+## Admin payment views on narrow screens
+
+- The payment-policy card in `resources/views/admin/settings.blade.php` stays
+  single-column, keeps number inputs within the card, and expands its save
+  action to the available width on narrow screens.
+- The booking list uses the existing `.a-table--responsive-cards` pattern with
+  a `data-label` on every cell, so payment-hold rows and booking statuses remain
+  readable without horizontal page scrolling; its payment legend wraps on narrow
+  screens.
+- Booking financial details use `.booking-financial-table` to stack each
+  label/value pair on narrow screens. Payment workflow actions drop desktop
+  minimum widths and become full-width controls below 560px.
+- These rules live in `resources/css/admin.css`; verify at 320px and 768px as
+  well as desktop widths. The narrow-screen layout must not change authorization
+  or hide finance-only payment details.
+
 ## Admin: external calendars
 - `resources/views/admin/settings.blade.php` shows the token-protected site export URL with a copy action, plus fixed Airbnb, Booking.com, HomeToGo, and Google Calendar panels to `host_owner` and `super_admin` only. Each panel has iCalendar URL, enabled checkbox, manual sync button, status, attempt/success timestamps, current imported count, and last error.
 - `resources/views/admin/calendar.blade.php` loads eligible external events in the visible three-month window. Their day cells use `.cal-day--external`, a translucent teal striped treatment; the event list and native tooltip expose provider and normalized start/end dates. External rows are read-only and never render as local bookings or editable manual blocks.

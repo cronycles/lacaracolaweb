@@ -3,7 +3,7 @@
 @section('title', 'Impostazioni')
 
 @section('content')
-    <div style="max-width:600px">
+    <div class="admin-settings-page">
 
         {{-- Quick links card --}}
         <div style="background:#f3f4f6;border-radius:8px;padding:1rem;margin-bottom:1.5rem;display:flex;gap:1rem;flex-wrap:wrap">
@@ -102,7 +102,7 @@
         </div>
 
         {{-- Stripe payment policy card --}}
-        <div class="a-card" style="margin-top:1.5rem">
+        <div class="a-card settings-payment-policy" style="margin-top:1.5rem">
             <div class="a-card__title">Pagamenti Stripe</div>
 
             <p style="font-size:.875rem;color:#6b7f89;margin-bottom:1rem">
