@@ -8,7 +8,10 @@ use App\Mail\BookingPaymentReceivedMail;
 use App\Mail\PaymentOperationsAlertMail;
 use App\Mail\StripeBookingHostKeeperMail;
 use App\Models\Booking;
+use App\Models\ExternalCalendarProvider;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentConflict;
+use App\Models\PaymentEventInbox;
 use App\Models\PaymentNotificationOutbox;
 use App\Models\PaymentOffer;
 use App\Models\Person;
@@ -158,6 +161,98 @@ class PaymentAlertTest extends TestCase
             ->get(route('admin.payment-alerts.index'))
             ->assertOk()
             ->assertSee('provider_unavailable');
+    }
+
+    public function test_external_calendar_conflict_alerts_are_deduplicated_and_owner_can_resolve_them(): void
+    {
+        $owner = $this->createOwner([
+            'telegram_chat_id' => 'telegram-calendar-owner',
+            'telegram_notifications_enabled' => true,
+        ]);
+        [$booking, $offer, $attempt] = $this->createApprovedPaymentContext();
+        $offer->update(['state' => PaymentOffer::STATE_CONFLICT]);
+        $attempt->update(['state' => PaymentAttempt::STATE_PAID]);
+        $provider = ExternalCalendarProvider::factory()->create(['key' => 'airbnb']);
+        $conflict = PaymentConflict::create([
+            'payment_offer_id' => $offer->id,
+            'payment_attempt_id' => $attempt->id,
+            'booking_id' => $booking->id,
+            'external_calendar_provider_id' => $provider->id,
+            'conflict_key' => hash('sha256', 'external-calendar-conflict'),
+            'state' => PaymentConflict::STATE_OPEN,
+            'external_event_uid' => 'airbnb-reservation-42',
+            'external_start_date' => '2030-07-20',
+            'external_end_date' => '2030-07-23',
+            'detected_at' => now(),
+        ]);
+        PaymentEventInbox::create([
+            'payment_attempt_id' => $attempt->id,
+            'provider' => 'stripe',
+            'provider_event_id' => 'evt-calendar-conflict',
+            'event_type' => 'payment_intent.succeeded',
+            'state' => 'review',
+            'normalized_payload' => [],
+            'received_at' => now(),
+            'last_error' => 'payment_conflict',
+        ]);
+        config(['services.telegram.token' => 'local-test-token']);
+        Http::fake(['api.telegram.org/*' => Http::response(['ok' => true], 200)]);
+
+        $this->artisan('payments:alerts')->assertSuccessful();
+        $this->artisan('payments:alerts')->assertSuccessful();
+
+        $this->assertDatabaseCount('payment_notification_outbox', 2);
+        $this->assertDatabaseHas('payment_notification_outbox', [
+            'notification_type' => 'external_calendar_conflict',
+            'channel' => 'email',
+        ]);
+        $this->assertDatabaseMissing('payment_notification_outbox', [
+            'notification_type' => 'payment_conflict',
+        ]);
+        $this->assertDatabaseMissing('payment_notification_outbox', [
+            'notification_type' => 'payment_event_review',
+        ]);
+        $this->assertDatabaseHas('payment_notification_outbox', [
+            'notification_type' => 'external_calendar_conflict',
+            'channel' => 'email',
+            'recipient' => $owner->email,
+            'state' => 'sent',
+        ]);
+        $this->assertDatabaseHas('payment_notification_outbox', [
+            'notification_type' => 'external_calendar_conflict',
+            'channel' => 'telegram',
+            'recipient' => 'telegram-calendar-owner',
+            'state' => 'sent',
+        ]);
+        Mail::assertSent(PaymentOperationsAlertMail::class, fn (PaymentOperationsAlertMail $mail): bool => $mail->hasTo($owner->email)
+            && str_contains($mail->render(), 'airbnb-reservation-42'));
+        Http::assertSentCount(1);
+
+        $admin = User::factory()->create([
+            'role_id' => Role::query()->where('name', 'super_admin')->value('id'),
+        ]);
+        $this->actingAs($admin)
+            ->get(route('admin.payment-alerts.index'))
+            ->assertOk()
+            ->assertSee('Conflitti con calendari esterni')
+            ->assertSee('airbnb-reservation-42')
+            ->assertSee('Segna come risolto');
+
+        $this->post(route('admin.payment-alerts.external-conflicts.resolve', $conflict), [
+            'resolution_note' => 'Verificato con il portale; date riallineate.',
+        ])->assertSessionHas('success');
+
+        $this->assertDatabaseHas('payment_conflicts', [
+            'id' => $conflict->id,
+            'state' => PaymentConflict::STATE_RESOLVED,
+            'resolution_note' => 'Verificato con il portale; date riallineate.',
+            'resolved_by' => $admin->id,
+        ]);
+        $this->assertDatabaseCount('payment_refunds', 0);
+        $this->actingAs($admin)
+            ->get(route('admin.payment-alerts.index'))
+            ->assertSee('Nessun conflitto con calendari esterni aperto.')
+            ->assertDontSee('airbnb-reservation-42');
     }
 
     public function test_verified_approved_payment_sends_one_localized_message_to_each_recipient(): void

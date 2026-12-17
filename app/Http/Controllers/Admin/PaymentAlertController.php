@@ -6,6 +6,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentConflict;
 use App\Models\PaymentDispute;
 use App\Models\PaymentEventInbox;
 use App\Models\PaymentNotificationOutbox;
@@ -13,6 +14,7 @@ use App\Models\PaymentOffer;
 use App\Models\PaymentRefund;
 use App\Services\Payments\PaymentPolicySettings;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
@@ -49,6 +51,13 @@ class PaymentAlertController extends Controller
                 ->filter(fn (PaymentOffer $offer): bool => $this->requiresConflictReview($offer))
                 ->take(100)
                 ->values(),
+            'externalConflicts' => PaymentConflict::query()
+                ->with(['offer', 'attempt', 'booking', 'provider'])
+                ->whereNotNull('external_event_uid')
+                ->where('state', PaymentConflict::STATE_OPEN)
+                ->orderByDesc('detected_at')
+                ->limit(100)
+                ->get(),
             'inboxIssues' => PaymentEventInbox::query()
                 ->with('attempt.offer.booking')
                 ->whereIn('state', ['received', 'review'])
@@ -123,6 +132,42 @@ class PaymentAlertController extends Controller
         }
 
         return back()->with('success', 'Nuovo tentativo di consegna pianificato.');
+    }
+
+    public function resolveExternalConflict(Request $request, PaymentConflict $conflict): RedirectResponse
+    {
+        $validated = $request->validate([
+            'resolution_note' => ['required', 'string', 'min:5', 'max:2000'],
+        ]);
+
+        $resolved = DB::transaction(function () use ($conflict, $validated): bool {
+            $lockedConflict = PaymentConflict::query()
+                ->whereKey($conflict->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (
+                $lockedConflict->external_event_uid === null
+                || $lockedConflict->state !== PaymentConflict::STATE_OPEN
+            ) {
+                return false;
+            }
+
+            $lockedConflict->update([
+                'state' => PaymentConflict::STATE_RESOLVED,
+                'resolution_note' => trim($validated['resolution_note']),
+                'resolved_by' => auth()->id(),
+                'resolved_at' => now(),
+            ]);
+
+            return true;
+        });
+
+        if (! $resolved) {
+            return back()->with('error', 'Il conflitto non è più aperto oppure non è un conflitto di calendario esterno.');
+        }
+
+        return back()->with('success', 'Conflitto segnato come risolto. Prenotazione, pagamento e rimborsi non sono stati modificati.');
     }
 
     private function requiresConflictReview(PaymentOffer $offer): bool

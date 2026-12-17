@@ -136,6 +136,8 @@ Route::middleware(['auth'])->prefix('admin')->name('admin.')->group(function () 
         Route::get('/avvisi-pagamenti', [PaymentAlertController::class, 'index'])->name('payment-alerts.index');
         Route::post('/avvisi-pagamenti/{notification}/retry', [PaymentAlertController::class, 'retry'])
             ->name('payment-alerts.retry');
+        Route::post('/avvisi-pagamenti/conflitti-esterni/{conflict}/risolvi', [PaymentAlertController::class, 'resolveExternalConflict'])
+            ->name('payment-alerts.external-conflicts.resolve');
         Route::resource('contabilita', FinancialEntryController::class)
             ->parameters(['contabilita' => 'entry'])
             ->names('finance');

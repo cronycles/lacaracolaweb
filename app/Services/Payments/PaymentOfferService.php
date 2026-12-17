@@ -44,6 +44,7 @@ class PaymentOfferService
         private readonly AvailabilityService $availabilityService,
         private readonly BookingTermsSnapshotService $bookingTermsSnapshotService,
         private readonly BookingCreationService $bookingCreationService,
+        private readonly ExternalCalendarConflictService $externalCalendarConflictService,
         private readonly PaymentPolicySettings $paymentPolicySettings,
         private readonly PricingQuoteService $pricingQuoteService,
         private readonly PaymentGatewayInterface $paymentGateway,
@@ -1311,6 +1312,15 @@ class PaymentOfferService
                 && $offer->state !== PaymentOffer::STATE_PROCESSING
                 )
             ) {
+                $offer->update([
+                    'state' => PaymentOffer::STATE_CONFLICT,
+                    'completed_at' => now(),
+                ]);
+
+                return null;
+            }
+
+            if ($this->externalCalendarConflictService->recordForOffer($offer, $attempt)) {
                 $offer->update([
                     'state' => PaymentOffer::STATE_CONFLICT,
                     'completed_at' => now(),

@@ -60,6 +60,38 @@
         @endforelse
     </section>
 
+    <section class="a-card" id="external-calendar-conflicts" style="margin-bottom:1rem">
+        <h2 style="font-size:1rem;font-weight:700;margin-bottom:.75rem">Conflitti con calendari esterni</h2>
+        <p style="color:#6b7f89;font-size:.875rem;margin-bottom:.75rem">
+            Le sovrapposizioni richiedono una verifica manuale. Segnare un conflitto come risolto registra la decisione, ma non cancella prenotazioni né avvia rimborsi.
+        </p>
+        @forelse ($externalConflicts as $conflict)
+            <div style="padding:.65rem 0;border-top:1px solid #e8edef">
+                <strong>Conflitto #{{ $conflict->id }}</strong>
+                <span class="badge badge--unpaid">{{ $conflict->provider?->key ?? 'Calendario rimosso' }}</span>
+                @if($conflict->booking)
+                    — <a href="{{ route('admin.bookings.show', $conflict->booking) }}">Prenotazione #{{ $conflict->booking->id }}</a>
+                @elseif($conflict->offer)
+                    — Offerta #{{ $conflict->offer->id }}
+                @endif
+                <p style="margin:.35rem 0;color:#6b7f89">
+                    Evento {{ $conflict->external_event_uid }} · {{ $conflict->external_start_date->format('d/m/Y') }}–{{ $conflict->external_end_date->format('d/m/Y') }} · rilevato {{ $conflict->detected_at->diffForHumans() }}
+                </p>
+                <form method="POST" action="{{ route('admin.payment-alerts.external-conflicts.resolve', $conflict) }}">
+                    @csrf
+                    <label for="resolution-note-{{ $conflict->id }}" style="display:block;font-size:.85rem;margin-bottom:.3rem">Azione intrapresa / nota di risoluzione</label>
+                    <textarea id="resolution-note-{{ $conflict->id }}" name="resolution_note" rows="2" minlength="5" maxlength="2000" required style="width:100%;margin-bottom:.5rem">{{ old('resolution_note') }}</textarea>
+                    @error('resolution_note')
+                        <span role="alert" style="display:block;color:#9a4f36;margin-bottom:.5rem">{{ $message }}</span>
+                    @enderror
+                    <button class="btn btn--outline btn--sm" type="submit">Segna come risolto</button>
+                </form>
+            </div>
+        @empty
+            <p style="color:#6b7f89;font-size:.875rem">Nessun conflitto con calendari esterni aperto.</p>
+        @endforelse
+    </section>
+
     <section class="a-card" style="margin-bottom:1rem">
         <h2 style="font-size:1rem;font-weight:700;margin-bottom:.75rem">Eventi e riconciliazioni bloccati</h2>
         @forelse ($inboxIssues as $event)

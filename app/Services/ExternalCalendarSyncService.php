@@ -6,7 +6,7 @@ namespace App\Services;
 
 use App\Models\ExternalCalendarEvent;
 use App\Models\ExternalCalendarProvider;
-use Illuminate\Support\Facades\DB;
+use App\Services\Payments\ExternalCalendarConflictService;
 use Throwable;
 
 class ExternalCalendarSyncService
@@ -14,6 +14,8 @@ class ExternalCalendarSyncService
     public function __construct(
         private readonly ExternalCalendarFeedClient $feedClient,
         private readonly ExternalCalendarIcalParser $icalParser,
+        private readonly AvailabilityLockService $availabilityLockService,
+        private readonly ExternalCalendarConflictService $conflictService,
     ) {}
 
     /** @return array{provider: string, status: string, event_count: int, error: string|null} */
@@ -32,15 +34,18 @@ class ExternalCalendarSyncService
         try {
             $events = $this->icalParser->parse($this->feedClient->download($provider));
 
-            DB::transaction(function () use ($provider, $events): void {
+            $this->availabilityLockService->synchronize(function () use ($provider, $events): void {
                 $provider->events()->delete();
+                $storedEvents = [];
 
                 foreach ($events as $event) {
-                    ExternalCalendarEvent::create([
+                    $storedEvents[] = ExternalCalendarEvent::create([
                         'external_calendar_provider_id' => $provider->id,
                         ...$event,
                     ]);
                 }
+
+                $this->conflictService->recordForProviderEvents($provider, $storedEvents);
 
                 $provider->forceFill([
                     'sync_status' => 'success',

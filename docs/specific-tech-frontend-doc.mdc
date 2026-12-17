@@ -151,8 +151,11 @@ failed deliveries remain visible on the accounting payment-alert page for retry.
 The accounting-visible payment alert page is rendered by
 `resources/views/admin/payment-alerts/index.blade.php` and linked from the admin
 sidebar. It groups processing/cancellation risks, payment conflicts, inbox and
-provider reconciliation errors, failed refunds, open disputes, and failed or
-stuck notification deliveries. Failed outbox deliveries expose a CSRF-protected
+provider reconciliation errors, open external-calendar conflicts, failed
+refunds, open disputes, and failed or stuck notification deliveries. External
+conflicts show the provider, event UID, date range, and related booking/offer;
+accounting users can record a required resolution note without changing the
+booking or initiating a refund. Failed outbox deliveries expose a CSRF-protected
 manual retry action; the page never offers an automatic refund or booking
 confirmation action.
 

@@ -28,4 +28,13 @@ class ExternalCalendarEvent extends Model
     {
         return $this->belongsTo(ExternalCalendarProvider::class, 'external_calendar_provider_id');
     }
+
+    public function isSiteExportEcho(): bool
+    {
+        $domain = parse_url((string) config('app.url'), PHP_URL_HOST)
+            ?: (string) config('apartment.schema.identifier');
+        $pattern = '/^(?:booking|request|payment-hold|block)-\d+@'.preg_quote($domain, '/').'$/D';
+
+        return preg_match($pattern, $this->external_uid) === 1;
+    }
 }

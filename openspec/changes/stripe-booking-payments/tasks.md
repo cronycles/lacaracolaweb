@@ -44,7 +44,7 @@
 
 ## 6. External conflicts and staging
 
-- [ ] 6.1 Detect and deduplicate external calendar overlaps during finalization and later synchronization; verify conflict before/after payment, imported calendar behavior, repeated alerts and owner-visible resolution without automatic refund.
+- [x] 6.1 Detect and deduplicate external calendar overlaps during finalization and later synchronization; verify conflict before/after payment, imported calendar behavior, repeated alerts and owner-visible resolution without automatic refund.
 - [ ] 6.2 Provision documented isolated HTTPS staging at `stage.lacaracolaandora.com` with separate database, fake customers/bookings, production-like settings, test Stripe keys, signed webhook and wallet domain registration; verify no staging write reaches production.
 - [ ] 6.3 Configure password protection with a signature-verified webhook exception, protected online test inbox, disabled live calendars/Google/Telegram/reporting/newsletter and fail-closed environment checks; verify emails and background jobs never contact real recipients or live integrations.
 - [ ] 6.4 Document cPanel staging, scheduler, test and live webhook setup, wallet/PayPal sandbox prerequisites and operational isolation in `docs/DEPLOY.md`, and update `README.md` for changed setup; verify instructions with the provisioned environment.

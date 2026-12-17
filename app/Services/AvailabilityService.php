@@ -101,6 +101,7 @@ class AvailabilityService
             ->whereHas('provider', fn ($query) => $query->availableForAvailability())
             ->whereDate('start_date', '<', $checkout)
             ->whereDate('end_date', '>', $checkin)
-            ->exists();
+            ->get(['id', 'external_uid'])
+            ->contains(fn (ExternalCalendarEvent $event): bool => ! $event->isSiteExportEcho());
     }
 }

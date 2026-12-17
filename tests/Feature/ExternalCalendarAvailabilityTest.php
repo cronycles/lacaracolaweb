@@ -73,6 +73,29 @@ class ExternalCalendarAvailabilityTest extends TestCase
             ->assertJson(['available' => true]);
     }
 
+    public function test_site_export_echo_does_not_block_availability(): void
+    {
+        [$checkin, $checkout] = $this->stayDates();
+        $domain = parse_url((string) config('app.url'), PHP_URL_HOST)
+            ?: (string) config('apartment.schema.identifier');
+        $provider = ExternalCalendarProvider::factory()->create([
+            'key' => fake()->unique()->slug(2),
+            'enabled' => true,
+            'last_successful_sync_at' => now(),
+        ]);
+        ExternalCalendarEvent::factory()->create([
+            'external_calendar_provider_id' => $provider->id,
+            'start_date' => $checkin,
+            'end_date' => $checkout,
+            'external_uid' => 'booking-123@'.$domain,
+        ]);
+        $this->addPricingRuleFor($checkin, 3);
+
+        $this->postJson(route('it.booking.quote'), ['checkin' => $checkin, 'checkout' => $checkout])
+            ->assertOk()
+            ->assertJson(['available' => true]);
+    }
+
     public function test_disabled_and_never_synchronized_providers_do_not_block_availability(): void
     {
         [$checkin, $checkout] = $this->stayDates();

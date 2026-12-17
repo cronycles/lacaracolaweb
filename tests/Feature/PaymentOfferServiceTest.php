@@ -7,7 +7,10 @@ namespace Tests\Feature;
 use App\Mail\BookingPaymentReceivedMail;
 use App\Models\AvailabilityBlock;
 use App\Models\Booking;
+use App\Models\ExternalCalendarEvent;
+use App\Models\ExternalCalendarProvider;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentConflict;
 use App\Models\PaymentNotificationOutbox;
 use App\Models\PaymentOffer;
 use App\Models\Person;
@@ -385,6 +388,39 @@ class PaymentOfferServiceTest extends TestCase
         $this->assertSame('pending_payment', AvailabilityBlock::firstOrFail()->reason);
         $this->assertSame(1, Booking::count());
         $this->assertSame(0, PaymentNotificationOutbox::query()->count());
+    }
+
+    public function test_verified_payment_with_an_external_calendar_conflict_is_quarantined_for_owner_review(): void
+    {
+        $offer = $this->createOffer();
+        $attempt = app(PaymentOfferService::class)->startAttempt($offer->id);
+        $provider = ExternalCalendarProvider::factory()->create(['key' => 'airbnb']);
+        $event = ExternalCalendarEvent::factory()->create([
+            'external_calendar_provider_id' => $provider->id,
+            'external_uid' => 'airbnb-reservation-2030',
+            'start_date' => '2030-07-12',
+            'end_date' => '2030-07-15',
+        ]);
+
+        $booking = app(PaymentOfferService::class)->finalizeVerifiedPayment(
+            $attempt->id,
+            $offer->amount_cents,
+            'EUR',
+            now(),
+        );
+
+        $this->assertNull($booking);
+        $this->assertSame(PaymentAttempt::STATE_PAID, $attempt->fresh()->state);
+        $this->assertSame(PaymentOffer::STATE_CONFLICT, $offer->fresh()->state);
+        $this->assertDatabaseHas('payment_conflicts', [
+            'payment_offer_id' => $offer->id,
+            'payment_attempt_id' => $attempt->id,
+            'external_calendar_event_id' => $event->id,
+            'external_event_uid' => 'airbnb-reservation-2030',
+            'state' => PaymentConflict::STATE_OPEN,
+        ]);
+        $this->assertDatabaseCount('bookings', 0);
+        $this->assertDatabaseCount('payment_notification_outbox', 0);
     }
 
     public function test_failed_or_abandoned_direct_attempt_does_not_queue_final_communications(): void

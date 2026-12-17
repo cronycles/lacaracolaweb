@@ -9,6 +9,7 @@ use App\Mail\PaymentOperationsAlertMail;
 use App\Mail\StripeBookingHostKeeperMail;
 use App\Models\Booking;
 use App\Models\PaymentAttempt;
+use App\Models\PaymentConflict;
 use App\Models\PaymentDispute;
 use App\Models\PaymentEventInbox;
 use App\Models\PaymentNotificationOutbox;
@@ -38,6 +39,7 @@ class PaymentAlertService
         $this->recoverStuckDeliveries();
         $this->discoverProcessingAttempts($cutoff, $thresholdMinutes);
         $this->discoverConflictedOffers();
+        $this->discoverExternalCalendarConflicts();
         $this->discoverInboxIssues($cutoff);
         $this->discoverAttemptErrors();
         $this->discoverFailedRefunds();
@@ -132,6 +134,10 @@ class PaymentAlertService
                         continue;
                     }
 
+                    if ($this->hasExternalCalendarConflict($offer)) {
+                        continue;
+                    }
+
                     $this->queueAlert(
                         'payment_conflict',
                         'offer',
@@ -141,6 +147,36 @@ class PaymentAlertService
                         $offer,
                         $offer->attempts->sortByDesc('id')->first(),
                         $offer->booking,
+                    );
+                }
+            });
+    }
+
+    private function discoverExternalCalendarConflicts(): void
+    {
+        PaymentConflict::query()
+            ->with(['offer', 'attempt', 'booking', 'provider'])
+            ->whereNotNull('external_event_uid')
+            ->where('state', PaymentConflict::STATE_OPEN)
+            ->orderBy('id')
+            ->chunkById(100, function (EloquentCollection $conflicts): void {
+                foreach ($conflicts as $conflict) {
+                    $provider = $conflict->provider?->key ?? 'Calendario rimosso';
+                    $startDate = $conflict->external_start_date->format('d/m/Y');
+                    $endDate = $conflict->external_end_date->format('d/m/Y');
+                    $details = 'Calendario: '.$provider.'. Evento: '.$conflict->external_event_uid
+                        .' dal '.$startDate.' al '.$endDate.' (checkout escluso). '
+                        .'Verificare e gestire manualmente l’eventuale sovrapposizione; nessuna prenotazione o rimborso viene modificato automaticamente.';
+
+                    $this->queueAlert(
+                        'external_calendar_conflict',
+                        'conflict',
+                        $conflict->id,
+                        'Conflitto tra calendario esterno e prenotazione Stripe',
+                        $details,
+                        $conflict->offer,
+                        $conflict->attempt,
+                        $conflict->booking,
                     );
                 }
             });
@@ -162,6 +198,14 @@ class PaymentAlertService
 
                     $attempt = $event->attempt;
                     $offer = $attempt?->offer;
+                    if (
+                        $event->last_error === 'payment_conflict'
+                        && $offer !== null
+                        && $this->hasExternalCalendarConflict($offer)
+                    ) {
+                        continue;
+                    }
+
                     $type = $requiresReview ? 'payment_event_review' : 'payment_reconciliation_error';
                     $title = $requiresReview
                         ? 'Evento di pagamento richiede revisione'
@@ -185,6 +229,14 @@ class PaymentAlertService
                     );
                 }
             });
+    }
+
+    private function hasExternalCalendarConflict(PaymentOffer $offer): bool
+    {
+        return PaymentConflict::query()
+            ->where('payment_offer_id', $offer->id)
+            ->whereNotNull('external_event_uid')
+            ->exists();
     }
 
     private function discoverAttemptErrors(): void
@@ -290,9 +342,11 @@ class PaymentAlertService
         ?Booking $booking,
     ): void {
         $bookingId = $booking?->id ?? $offer?->booking_id;
-        $url = $bookingId !== null
-            ? route('admin.bookings.show', $bookingId)
-            : route('admin.payment-alerts.index');
+        $url = $sourceType === 'conflict'
+            ? route('admin.payment-alerts.index').'#external-calendar-conflicts'
+            : ($bookingId !== null
+                ? route('admin.bookings.show', $bookingId)
+                : route('admin.payment-alerts.index'));
         $message = $title."\n".$details."\nRiferimento: ".$sourceType.' #'.$sourceId."\nApri: ".$url;
         $payload = [
             'subject' => 'Azione richiesta: pagamenti Stripe',

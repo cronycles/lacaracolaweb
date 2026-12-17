@@ -95,6 +95,8 @@ alwaysApply: true
 
   After Stripe verifies payment and the booking can be finalized without a known date conflict, retryable communications are queued for the guest, payment owner, and each host keeper. The guest receives the localized paid-and-confirmed email with the paid amount and arrival details; host keepers receive operational guest and stay details without the guest's payment amount. Failed deliveries remain visible for retry, while unverified, conflicted, or abandoned payments do not trigger final booking emails.
 
+  If an external calendar overlaps an open Stripe offer or a paid Stripe booking, the payment owner is alerted by email and configured Telegram. A verified payment is retained, but a known conflict prevents booking finalization and guest/host-keeper confirmation; a conflict found after confirmation does not silently cancel the booking or trigger a refund. The owner reviews and records the resolution in payment alerts; any cancellation or refund remains a separate manual action.
+
   In the admin booking detail workflow, every email action shows its effective
   recipients before sending: the guest in `To`, the configured apartment email
   in `BCC`, and, for the booking confirmation, the separate operational email

@@ -374,7 +374,7 @@ Scheduled reconciliation processes verified inbox events and provider state and 
 | `paid` | `finalizeVerifiedPayment()` recorded a verified success and linked the booking; direct hold becomes a booked block. Dates remain blocked by the booking, whose cancellation is separate from payment/refund handling. |
 | `cancelled` | `cancelOffer()` revokes a direct offer and removes its hold. Owner cancellation of an approved booking also revokes its offer and sets the booking's `canceled_at`; payment history and any owner-confirmation audit are retained. A subsequent verified success is quarantined as `conflict`, leaves the booking unconfirmed, and requires manual refund. |
 | `expired` | `releaseExpiredDirectHold()` revoked the direct offer and removed its hold; late verified success is quarantined as `conflict`. Approved indicative deadlines never cause this transition. |
-| `conflict` | A verified success cannot safely finalize, for example after a terminal attempt or an availability conflict. Investigate payment and availability; any surviving hold remains blocked. Offer conflicts and late payments are visible to accounting users and trigger deduplicated owner alerts; any refund is initiated manually in Stripe and synchronized as a separate financial record. Automated external-calendar conflict detection/resolution remains task 6.1. |
+| `conflict` | A verified success cannot safely finalize, for example after a terminal attempt or an availability conflict. Investigate payment and availability; any surviving hold remains blocked. Offer conflicts and late payments are visible to accounting users and trigger deduplicated owner alerts; any refund is initiated manually in Stripe and synchronized as a separate financial record. External-calendar conflicts are separately recorded in `payment_conflicts` and resolved with an audit note only. |
 
 | Attempt state | Current meaning and release/intervention path |
 | --- | --- |
@@ -403,7 +403,9 @@ Provider refund/dispute history belongs to a payment attempt and is deduplicated
 
 #### `payment_conflicts`
 
-The schema supports deduplicated external-calendar conflicts with a stable conflict key, external event/date snapshot, related offer/attempt/booking, resolution state/note, and optional resolving user. External conflict detection and its owner resolution workflow are task 6.1; current payment-offer conflicts are tracked on the offer and exposed through the payment-alert page. Removing a linked calendar or booking does not erase a conflict record.
+An external-calendar overlap is recorded during a successful provider sync or immediately before payment finalization. A SHA-256 `conflict_key` identifies the provider, external UID, booking (or availability hold, falling back to the offer ID), and event date range, so reimporting a feed does not duplicate the conflict. The row preserves provider/event UID and date snapshots plus optional links to the current event, provider, offer, attempt, booking, and resolving user; deleting/replacing a feed row or deleting a linked booking/provider does not erase the conflict snapshot. Known site-export UIDs (`booking|request|payment-hold|block` plus the local ID and configured host) are treated as echoes, not external conflicts.
+
+Open conflicts are queued through `payment_notification_outbox` for the payment owner by email and, when configured, Telegram. Users with `view_accounting` can record a resolution note, actor, and timestamp on the admin payment-alert page. Resolution is audit-only: it does not cancel a booking, change payment state, or initiate a refund. If a verified payment overlaps a known external event, the attempt remains paid for accounting, the offer is marked `conflict`, and no booking conversion or final guest/host-keeper confirmation is sent.
 
 #### `property_availability_locks`
 
