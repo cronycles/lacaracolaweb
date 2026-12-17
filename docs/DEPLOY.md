@@ -33,6 +33,42 @@ Because the main domain document root is public_html, Laravel app files are depl
 - .cpanel.yml
 - scripts/deploy.sh
 
+## Isolated staging environment
+
+Staging is a separate application at `https://stage.lacaracolaandora.com`; never deploy it
+through the production `main` workflow or point it at the production database. The cPanel
+staging database and user are `lacaraco_bookingstage` and
+`lacaraco_lacaraco_stageapp`; use the database host shown by cPanel.
+
+Set `APP_ENV=staging`, `APP_DEBUG=false`, and the exact HTTPS staging URL in the staging
+`.env`; generate a separate `APP_KEY` for staging and keep `SESSION_DOMAIN` unset or
+limited to the staging hostname. Staging cookies default to Secure; do not override
+`SESSION_SECURE_COOKIE=false`. Configure `STAGING_ACCESS_USERNAME` and a randomly generated
+`STAGING_ACCESS_PASSWORD` (at least 20 characters), plus `STAGING_ALLOWED_DB_HOST`,
+`STAGING_ALLOWED_DB_NAME`, and `STAGING_ALLOWED_DB_USERNAME` to match only the staging
+MySQL connection. These values are checked during application startup; mismatches stop
+the app rather than falling back to another environment. Database-backed sessions,
+cache, and queue must use that staging connection; do not point them at production Redis
+or a remote production queue.
+
+Choose a protected online test-inbox provider before configuring email; leave `MAIL_URL`
+unset. Set
+`MAIL_MAILER=smtp`, its staging-only SMTP host and credentials, `STAGING_MAIL_HOST` to
+that same host, and `STAGING_MAIL_SINK` to the inbox address. All outgoing mail is
+rewritten to that address and its original CC/BCC recipients are removed. Do not use the
+production mail host or property contact address as the sink.
+
+Use only `STRIPE_MODE=test`, `pk_test_...`, `sk_test_...`, and the test endpoint's
+`whsec_...` secret. Leave production credentials and live integrations unset:
+Google Calendar push, Telegram, Alloggiati Web, calendar export, and newsletter delivery
+are disabled or rejected in staging. Local filesystem storage is required.
+
+The global staging gate requires HTTPS and HTTP Basic Authentication for every app route.
+Only `POST /api/stripe/webhook` bypasses Basic Auth; the controller still requires a valid
+Stripe signature. The staging scheduler omits Telegram reminders and external/Google
+calendar sync, while payment reconciliation and safe email jobs remain available. Do not
+deploy until the staging hostname has a valid certificate and the test inbox is configured.
+
 ## Required setup in Cloudflare and cPanel
 
 ### Cloudflare

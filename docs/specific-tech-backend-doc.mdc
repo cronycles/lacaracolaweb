@@ -175,6 +175,12 @@ Example: the tax-declaration flag defaults below used to live only in `BookingCo
 | `payments:reconcile` | every minute, without overlapping | Reconciles verified payment events and outstanding attempts; safely releases expired direct holds |
 | `payments:alerts` | every minute, without overlapping | Queues deduplicated owner alerts and retries email/Telegram alerts and verified-booking communication outbox deliveries |
 
+### Staging environment isolation
+- `config/staging.php` activates staging only for `APP_ENV=staging`. `StagingEnvironmentGuard` runs during application boot and fails startup for a non-HTTPS/non-staging URL, debug mode, a database mismatch or production DB identity, non-test Stripe credentials, a production SMTP host, missing test inbox, cloud filesystem, shared remote session/cache/queue, insecure/shared cookies, or enabled live integration credentials.
+- `RequireStagingAuthentication` is global: staging requests must use HTTPS on `stage.lacaracolaandora.com` and HTTP Basic Authentication. Only `POST /api/stripe/webhook` is exempt; `StripeWebhookController` still verifies the raw-body signature before accepting the event.
+- `AppServiceProvider` redirects all default-mailer recipients to `STAGING_MAIL_SINK`, removing original To/CC/BCC. Newsletter controllers and queued deliveries, Google Calendar push, external-calendar sync, Telegram sends, and guest reporting also have execution-time guards so manual actions cannot bypass scheduler isolation.
+- Staging omits Telegram reminders and external/Google calendar sync from the schedule. Payment reconciliation and alerts remain scheduled; their email is captured by the sink and Telegram delivery is disabled. See [DEPLOY.md](./DEPLOY.md) for staging-only environment variables and the deployment prerequisite of valid HTTPS.
+
 # Configuration and precedence
 - Source of truth booking defaults: `config/apartment.php`.
 - Public check-in lead time comes from `apartment.booking.min_booking_lead_days`

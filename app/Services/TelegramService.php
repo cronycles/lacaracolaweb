@@ -27,6 +27,12 @@ class TelegramService
      */
     public function sendMessage(int|string $chatId, string $text): bool
     {
+        if (config('staging.enabled') && ! config('staging.integrations.telegram')) {
+            Log::warning('Telegram delivery skipped because it is disabled in staging.');
+
+            return false;
+        }
+
         try {
             $response = Http::post("{$this->apiUrl}{$this->token}/sendMessage", [
                 'chat_id' => $chatId,

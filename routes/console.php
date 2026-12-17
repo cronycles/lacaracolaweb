@@ -15,11 +15,13 @@ Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
 })->purpose('Display an inspiring quote');
 
-Schedule::command(SendTelegramBookingReminders::class, ['--type' => 'checkin'])
-    ->dailyAt(config('apartment.booking.checkin_time'));
+if (! config('staging.enabled')) {
+    Schedule::command(SendTelegramBookingReminders::class, ['--type' => 'checkin'])
+        ->dailyAt(config('apartment.booking.checkin_time'));
 
-Schedule::command(SendTelegramBookingReminders::class, ['--type' => 'checkout'])
-    ->dailyAt(config('apartment.booking.checkout_time'));
+    Schedule::command(SendTelegramBookingReminders::class, ['--type' => 'checkout'])
+        ->dailyAt(config('apartment.booking.checkout_time'));
+}
 
 // Reminds guests to complete the mandatory online check-in if not done yet.
 Schedule::command(SendCheckinReminders::class)->dailyAt('09:00');
@@ -27,9 +29,10 @@ Schedule::command(SendCheckinReminders::class)->dailyAt('09:00');
 // Recomputes next year's Easter dates every November, well ahead of the following season.
 Schedule::command(SyncEasterPricingRule::class)->yearlyOn(11, 1, '03:00');
 
-Schedule::command(SyncExternalCalendars::class)->everyFifteenMinutes();
-
-Schedule::command(PushGoogleCalendar::class)->everyFifteenMinutes();
+if (! config('staging.enabled')) {
+    Schedule::command(SyncExternalCalendars::class)->everyFifteenMinutes();
+    Schedule::command(PushGoogleCalendar::class)->everyFifteenMinutes();
+}
 
 Artisan::command('payments:reconcile', function (PaymentReconciliationService $reconciliation): void {
     $reconciliation->reconcile();

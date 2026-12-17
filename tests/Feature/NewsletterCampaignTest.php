@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Jobs\SendNewsletterDelivery;
 use App\Mail\NewsletterMail;
 use App\Models\NewsletterCampaign;
 use App\Models\NewsletterDelivery;
@@ -19,6 +20,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
+use LogicException;
 use Tests\TestCase;
 
 class NewsletterCampaignTest extends TestCase
@@ -158,6 +160,49 @@ class NewsletterCampaignTest extends TestCase
         $this->assertDatabaseCount('newsletter_campaigns', 0);
         $this->assertDatabaseCount('newsletter_deliveries', 0);
         Mail::assertSent(NewsletterMail::class, 1);
+    }
+
+    public function test_newsletter_sending_is_blocked_in_staging(): void
+    {
+        Mail::fake();
+        config([
+            'staging.enabled' => true,
+            'staging.auth.username' => 'staging-user',
+            'staging.auth.password' => str_repeat('p', 24),
+            'staging.integrations.newsletter' => false,
+        ]);
+
+        $template = NewsletterTemplate::create([
+            'created_by' => $this->admin->id,
+            'title' => 'Test',
+            'subject' => 'Test subject',
+            'content_it' => '',
+            'content_en' => '',
+        ]);
+
+        $this->withServerVariables([
+            'HTTPS' => 'on',
+            'HTTP_HOST' => 'stage.lacaracolaandora.com',
+        ])
+            ->withBasicAuth('staging-user', str_repeat('p', 24))
+            ->actingAs($this->admin)
+            ->post('https://stage.lacaracolaandora.com/admin/newsletter/templates/'.$template->id.'/test')
+            ->assertForbidden();
+
+        $campaign = NewsletterCampaign::create([
+            'title' => 'Test',
+            'subject' => 'Test subject',
+            'content_it' => '',
+            'content_en' => '',
+        ]);
+        $delivery = NewsletterDelivery::create([
+            'newsletter_campaign_id' => $campaign->id,
+            'email' => 'guest@real.example',
+            'status' => 'pending',
+        ]);
+
+        $this->expectException(LogicException::class);
+        (new SendNewsletterDelivery($delivery->id))->handle();
     }
 
     public function test_mail_rendering_contains_both_languages_ctas_and_unsubscribe_link(): void

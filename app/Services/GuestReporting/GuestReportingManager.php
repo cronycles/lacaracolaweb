@@ -6,6 +6,7 @@ namespace App\Services\GuestReporting;
 
 use App\Contracts\GuestReportingDriverInterface;
 use InvalidArgumentException;
+use RuntimeException;
 
 /**
  * Resolves and delegates to the configured guest-reporting driver.
@@ -32,17 +33,30 @@ class GuestReportingManager implements GuestReportingDriverInterface
 
     public function checkConnection(): bool
     {
+        $this->assertEnabled();
+
         return $this->driver->checkConnection();
     }
 
     public function testDraft(array $guests): SubmissionResult
     {
+        $this->assertEnabled();
+
         return $this->driver->testDraft($guests);
     }
 
     public function sendGuests(array $guests): SubmissionResult
     {
+        $this->assertEnabled();
+
         return $this->driver->sendGuests($guests);
+    }
+
+    private function assertEnabled(): void
+    {
+        if (config('staging.enabled') && ! config('staging.integrations.guest_reporting')) {
+            throw new RuntimeException('Guest reporting is disabled in staging.');
+        }
     }
 
     private function resolve(string $driverKey, array $config): GuestReportingDriverInterface

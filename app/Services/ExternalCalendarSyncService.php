@@ -21,6 +21,10 @@ class ExternalCalendarSyncService
     /** @return array{provider: string, status: string, event_count: int, error: string|null} */
     public function syncProvider(ExternalCalendarProvider $provider): array
     {
+        if (config('staging.enabled') && ! config('staging.integrations.external_calendars')) {
+            return $this->result($provider, 'skipped', error: 'External calendar sync is disabled in staging.');
+        }
+
         if (! $provider->enabled) {
             return $this->result($provider, 'skipped');
         }

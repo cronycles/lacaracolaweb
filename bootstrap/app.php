@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Middleware\RequirePermission;
+use App\Http\Middleware\RequireStagingAuthentication;
 use App\Http\Middleware\ResolveLocaleFromRoute;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -20,6 +21,8 @@ return Application::configure(basePath: dirname(__DIR__))
         },
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->append(RequireStagingAuthentication::class);
+
         // Apply locale detection (from route prefix or session/header) to all web requests
         $middleware->web(append: [
             ResolveLocaleFromRoute::class,

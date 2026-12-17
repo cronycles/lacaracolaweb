@@ -12,6 +12,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Mail;
+use LogicException;
 use Throwable;
 
 class SendNewsletterDelivery implements ShouldQueue
@@ -24,6 +25,10 @@ class SendNewsletterDelivery implements ShouldQueue
 
     public function handle(): void
     {
+        if (config('staging.enabled') && ! config('staging.integrations.newsletter')) {
+            throw new LogicException('Newsletter delivery is disabled in staging.');
+        }
+
         $delivery = NewsletterDelivery::with('campaign')->find($this->deliveryId);
         if (! $delivery || $delivery->status === 'sent') {
             return;

@@ -98,6 +98,8 @@ class NewsletterController extends Controller
 
     public function testSend(NewsletterTemplate $newsletterTemplate): RedirectResponse
     {
+        $this->assertNewsletterEnabled();
+
         $recipient = config('newsletter.test_recipient');
         try {
             Mail::to($recipient)->send(new NewsletterMail($this->campaignFromTemplate($newsletterTemplate), $recipient));
@@ -118,6 +120,8 @@ class NewsletterController extends Controller
 
     public function send(Request $request, NewsletterTemplate $newsletterTemplate): RedirectResponse
     {
+        $this->assertNewsletterEnabled();
+
         abort_if($newsletterTemplate->archived_at !== null, 404);
         $request->validate([
             'person_ids' => ['nullable', 'array'],
@@ -203,6 +207,8 @@ class NewsletterController extends Controller
 
     public function retry(NewsletterCampaign $newsletterCampaign): RedirectResponse
     {
+        $this->assertNewsletterEnabled();
+
         $deliveries = $newsletterCampaign->deliveries()->where('status', 'failed')->get();
         foreach ($deliveries as $delivery) {
             $suppressed = NewsletterSuppression::query()->where('email', $delivery->email)->exists()
@@ -275,6 +281,15 @@ class NewsletterController extends Controller
             'archived_at' => null,
         ])->save();
         return $template;
+    }
+
+    private function assertNewsletterEnabled(): void
+    {
+        abort_if(
+            config('staging.enabled') && ! config('staging.integrations.newsletter'),
+            403,
+            'Newsletter delivery is disabled in staging.',
+        );
     }
 
     private function subscriberQuery(Request $request): Builder

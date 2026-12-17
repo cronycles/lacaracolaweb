@@ -60,6 +60,7 @@ class GuestReportingController extends Controller
     /** Persist guest data updates then test the draft against the SOAP service. */
     public function saveAndTest(Request $request, Booking $prenotazioni): RedirectResponse
     {
+        $this->assertReportingEnabled();
         $guests = $this->validateAndPersistGuests($request, $prenotazioni);
 
         return $this->runTest($guests, $prenotazioni, 'test');
@@ -68,6 +69,7 @@ class GuestReportingController extends Controller
     /** Persist guest data updates then test the draft using dates accepted by Alloggiati Web. */
     public function saveAndTestWithSimulatedDates(Request $request, Booking $prenotazioni): RedirectResponse
     {
+        $this->assertReportingEnabled();
         $guests = $this->validateAndPersistGuests($request, $prenotazioni);
         $simulatedArrival = today()->format('d/m/Y');
         $guests = array_map(
@@ -104,6 +106,7 @@ class GuestReportingController extends Controller
     /** Persist guest data updates then send definitively to the SOAP service. */
     public function saveAndSend(Request $request, Booking $prenotazioni): RedirectResponse
     {
+        $this->assertReportingEnabled();
         $guests = $this->validateAndPersistGuests($request, $prenotazioni);
         $result = $this->driver->sendGuests($guests);
 
@@ -128,6 +131,15 @@ class GuestReportingController extends Controller
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private function assertReportingEnabled(): void
+    {
+        abort_if(
+            config('staging.enabled') && ! config('staging.integrations.guest_reporting'),
+            403,
+            'Guest reporting is disabled in staging.',
+        );
+    }
 
     /**
      * Validate the submitted guest data, persist each Person's fields,

@@ -30,6 +30,10 @@ class GoogleCalendarPushService
     /** @return array{synced: int, created: int, updated: int, deleted: int} */
     public function sync(): array
     {
+        if (config('staging.enabled') && ! config('staging.integrations.google_calendar')) {
+            throw new RuntimeException('Google Calendar push is disabled in staging.');
+        }
+
         $calendarId = (string) config('apartment.google_calendar_push.calendar_id', '');
         if ($calendarId === '') {
             throw new RuntimeException('apartment.google_calendar_push.calendar_id is not configured.');
